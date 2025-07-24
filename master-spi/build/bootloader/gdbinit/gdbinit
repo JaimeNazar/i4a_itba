@@ -1,0 +1,2 @@
+source /home/jasha/Downloads/master-spi/build/bootloader/gdbinit/symbols
+source /home/jasha/Downloads/master-spi/build/bootloader/gdbinit/connect
