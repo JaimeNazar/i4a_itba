@@ -29,6 +29,11 @@ static const char *TAG = "MULTI_SPI_INT";
 // CS pins for multiple slaves
 static const int cs_pins[] = {5, 17, 16, 4, 2, 15, 13, 12};
 
+// INT pins for multiple slaves
+static const int intr_pins[] = {5, 17, 16, 4, 2, 15, 13, 12};
+
+#define ESP_INTR_FLAG_DEFAULT 0
+
 // Other SPI configuration constants
 #define SPI_CLOCK_SPEED_HZ  500000ULL  // 500 kHz
 #define SPI_DUTY_CYCLE      128         // 50% duty cycle
@@ -44,6 +49,9 @@ static const int cs_pins[] = {5, 17, 16, 4, 2, 15, 13, 12};
 #define MAX_SPI_DEVICES         3  // ESP-IDF limitation
 
 #define TRANSACTION_POOL_SIZE   20
+
+#define MAX_GPIO 40 // TODO: Change to minimum value
+#define NO_INTR -1
 
 // Transaction completion callback function type
 typedef void (*spi_completion_cb_t)(int slave_index, esp_err_t result, uint8_t *rx_buffer);
@@ -63,6 +71,7 @@ typedef struct {
 // SPI slave configuration
 typedef struct {
     int         cs_pin;
+    int         intr_pin;
     int         device_index;           // Which of the 3 SPI devices this slave uses
     int         pending_transactions;
     bool        initialized;
@@ -82,6 +91,39 @@ static QueueHandle_t        free_trans_queue;
 static SemaphoreHandle_t    spi_mutex;
 static TaskHandle_t         spi_task_handle;
 static QueueHandle_t        completion_queue;
+static xQueueHandle         gpio_evt_queue; // Queue for ISR -> task communication
+static int                  current_slave_id;
+static int gpio_to_index[MAX_GPIO];
+
+// == Interrupts untils ==
+static void init_gpio_mapping() {
+    gpio_to_index[17] = 0;
+    gpio_to_index[18] = 1;
+    gpio_to_index[21] = 2;
+}
+
+// ISR handler
+static void IRAM_ATTR gpio_isr_handler(void* arg) {
+    uint32_t gpio_num = (uint32_t) arg;
+    xQueueSendFromISR(gpio_evt_queue, &gpio_num, NULL);
+}
+
+// Task to handle interrupt
+static void gpio_task(void* arg) {
+    uint32_t io_num;
+
+    // Go over the interrupt queue and wait for one to finish before going on with the next
+    while(1) {
+
+        if (current_slave_id == NO_INTR && xQueueReceive(gpio_evt_queue, &io_num, portMAX_DELAY)) {
+            ESP_LOGI(TAG, "Interrupt on GPIO %d", io_num);
+            
+            // TODO: Add bounds checks
+            // Set current slave
+            current_slave_id = gpio_to_index[io_num];
+        }
+    }
+}
 
 // Completion notification structure
 typedef struct {
@@ -315,12 +357,13 @@ esp_err_t add_spi_slave(int slave_index) {
     
     // Configure slave
     slaves[slave_index].cs_pin                  = cs_pins[slave_index];
+    slaves[slave_index].intr_pin                = intr_pins[slave_index];
     slaves[slave_index].device_index            = device_index;
     slaves[slave_index].pending_transactions    = 0;
     slaves[slave_index].initialized             = true;
 
-    ESP_LOGI(TAG, "Added SPI slave %d: CS pin %d, device %d", 
-             slave_index, cs_pins[slave_index], device_index);
+    ESP_LOGI(TAG, "Added SPI slave %d: CS pin %d, INTR pin %d, device %d", 
+             slave_index, cs_pins[slave_index], intr_pins[slave_index], device_index);
 
     return ESP_OK;
 }
@@ -483,6 +526,9 @@ void cleanup_spi() {
 }
 
 void app_main() {
+
+    /// SPI setup
+
     ESP_LOGI(TAG, "Starting Multi-Slave (>3) Interrupt-Based SPI Example");
     
     // Initialize SPI bus and transaction system
@@ -504,21 +550,55 @@ void app_main() {
     }
         
     ESP_LOGI(TAG, "Starting async SPI communications with all %d slaves...", NO_SLAVES);
- 
+
+    /// Interrupts setup
+
+    init_gpio_mapping();
+
+    // Configure GPIO
+    gpio_config_t io_conf = {
+        .intr_type = GPIO_INTR_NEGEDGE,     // Falling edge
+        .mode = GPIO_MODE_INPUT,
+        .pin_bit_mask = (1ULL << GPIO_INPUT_PIN),
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_enable = true
+    };
+    gpio_config(&io_conf);
+
+    // Create queue
+    gpio_evt_queue = xQueueCreate(10, sizeof(uint32_t));
+
+    // Create a task to handle GPIO events
+    xTaskCreate(gpio_task, "gpio_task", 2048, NULL, 10, NULL);
+
+    // Install ISR service and hook ISR handler
+    gpio_install_isr_service(ESP_INTR_FLAG_DEFAULT);
+    gpio_isr_handler_add(GPIO_INPUT_PIN, gpio_isr_handler, (void*) GPIO_INPUT_PIN);
+
+    ESP_LOGI(TAG, "GPIO interrupt example initialized");
+
+    current_slave_id = NO_INTR;
+
     while(1){
-        // Start async transactions with all slaves
-        for (int slave_index = 0; slave_index < NO_SLAVES; slave_index++) {
-            if (slaves[slave_index].initialized) {
-                memset(txdata[slave_index], (uint8_t)slave_index, SPI_MAX_TRN_SZ);     // Fill with test data
-                memset(rxdata[slave_index], 0, SPI_MAX_TRN_SZ);                        // Clear receive buffer
-                ESP_ERROR_CHECK(spi_async_transaction(slave_index, 
-                                                      txdata[slave_index], rxdata[slave_index], SPI_MAX_TRN_SZ, 
-                                                      completion_cb, NULL));
-                vTaskDelay(pdMS_TO_TICKS(1000));  // Small delay between transactions
-                ESP_LOGI(TAG, "Transaction started for slave %d", slave_index);
-            }
+
+        if (current_slave_id == NO_INTR)
+            continue;
+
+        // Proccess de current interrupt
+        if (slaves[current_slave_id].initialized) {
+            memset(txdata[current_slave_id], (uint8_t)current_slave_id, SPI_MAX_TRN_SZ);     // Fill with test data
+            memset(rxdata[current_slave_id], 0, SPI_MAX_TRN_SZ);                        // Clear receive buffer
+            ESP_ERROR_CHECK(spi_async_transaction(current_slave_id, 
+                                                  txdata[current_slave_id], rxdata[current_slave_id], SPI_MAX_TRN_SZ, 
+                                                  completion_cb, NULL));
+            vTaskDelay(pdMS_TO_TICKS(1000));  // Small delay between transactions
+            ESP_LOGI(TAG, "Transaction started for slave %d", current_slave_id);
         }
-        vTaskDelay(pdMS_TO_TICKS(5000));  // Wait before next round of transactions
+
+        // Wait for next interrupt
+        current_slave_id = NO_INTR;
+        
     }
     
     ESP_LOGI(TAG, "All transactions completed");
