@@ -1,0 +1,2 @@
+source /home/jasha/Downloads/slave-spi/build/gdbinit/symbols
+source /home/jasha/Downloads/slave-spi/build/gdbinit/connect
