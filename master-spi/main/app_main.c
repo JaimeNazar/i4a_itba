@@ -16,6 +16,12 @@
 #include "freertos/semphr.h"
 #include "freertos/queue.h"
 
+#define ORIENTATION_NORTH   0
+#define ORIENTATION_SOUTH   1
+#define ORIENTATION_EAST    2
+#define ORIENTATION_WEST    3
+#define ORIENTATION_NONE    9
+
 static const char *TAG = "MULTI_SPI_INT";
 
 // SPI host configuration
@@ -26,11 +32,11 @@ static const char *TAG = "MULTI_SPI_INT";
 #define PIN_NUM_MOSI    23
 #define PIN_NUM_CLK     18
 
-// CS pins for multiple slaves
-static const int cs_pins[] = {5, 17, 16, 4, 2, 15, 13, 12};
+// CS pins for multiple slaves, N=0, S, E, W.
+static const int cs_pins[] = {5, 4, 17, 16};
 
-// INT pins for multiple slaves
-static const int intr_pins[] = {5, 17, 16, 4, 2, 15, 13, 12};
+// INT pins for multiple slaves, N=0, S, E, W.
+static const int intr_pins[] = {26, 12, 27, 14};
 
 #define ESP_INTR_FLAG_DEFAULT 0
 
@@ -45,12 +51,12 @@ static const int intr_pins[] = {5, 17, 16, 4, 2, 15, 13, 12};
 #define SPI_ENAPOSTRANS     10
 #define SPI_MAX_TRN_SZ      64         // Maximum transfer size in bytes
 
-#define NO_SLAVES               5
+#define NO_SLAVES               4
 #define MAX_SPI_DEVICES         3  // ESP-IDF limitation
 
 #define TRANSACTION_POOL_SIZE   20
 
-#define MAX_GPIO 40 // TODO: Change to minimum value
+#define MAX_GPIO_PIN 27
 #define NO_INTR -1
 
 // Transaction completion callback function type
@@ -91,39 +97,10 @@ static QueueHandle_t        free_trans_queue;
 static SemaphoreHandle_t    spi_mutex;
 static TaskHandle_t         spi_task_handle;
 static QueueHandle_t        completion_queue;
-static xQueueHandle         gpio_evt_queue; // Queue for ISR -> task communication
-static int                  current_slave_id;
-static int gpio_to_index[MAX_GPIO];
+static QueueHandle_t         gpio_evt_queue; // Queue for ISR -> task communication
 
-// == Interrupts untils ==
-static void init_gpio_mapping() {
-    gpio_to_index[17] = 0;
-    gpio_to_index[18] = 1;
-    gpio_to_index[21] = 2;
-}
-
-// ISR handler
-static void IRAM_ATTR gpio_isr_handler(void* arg) {
-    uint32_t gpio_num = (uint32_t) arg;
-    xQueueSendFromISR(gpio_evt_queue, &gpio_num, NULL);
-}
-
-// Task to handle interrupt
-static void gpio_task(void* arg) {
-    uint32_t io_num;
-
-    // Go over the interrupt queue and wait for one to finish before going on with the next
-    while(1) {
-
-        if (current_slave_id == NO_INTR && xQueueReceive(gpio_evt_queue, &io_num, portMAX_DELAY)) {
-            ESP_LOGI(TAG, "Interrupt on GPIO %d", io_num);
-            
-            // TODO: Add bounds checks
-            // Set current slave
-            current_slave_id = gpio_to_index[io_num];
-        }
-    }
-}
+// Lookup table for improved performance
+static int gpio_to_index[MAX_GPIO_PIN];
 
 // Completion notification structure
 typedef struct {
@@ -133,13 +110,11 @@ typedef struct {
     uint8_t             *rx_buffer;
 } completion_notification_t;
 
-// Example data
-WORD_ALIGNED_ATTR uint8_t txdata[NO_SLAVES][SPI_MAX_TRN_SZ];
-WORD_ALIGNED_ATTR uint8_t rxdata[NO_SLAVES][SPI_MAX_TRN_SZ];
-
 // Manual CS control functions
 #define select_slave(slave_index)     gpio_set_level(slaves[slave_index].cs_pin, 0)
 #define deselect_slave(slave_index)   gpio_set_level(slaves[slave_index].cs_pin, 1)
+
+// == SPI untils ==
 
 void deselect_all_slaves() {
     for (int i = 0; i < NO_SLAVES; i++) {
@@ -285,6 +260,10 @@ int create_spi_device(int slave_index) {
     }
     return device_index;
 }
+
+// Example data
+WORD_ALIGNED_ATTR uint8_t txdata[NO_SLAVES][SPI_MAX_TRN_SZ];
+WORD_ALIGNED_ATTR uint8_t rxdata[NO_SLAVES][SPI_MAX_TRN_SZ];
 
 // Initialize SPI bus
 esp_err_t init_spi_bus() {
@@ -525,9 +504,51 @@ void cleanup_spi() {
     ESP_LOGI(TAG, "SPI system cleaned up");
 }
 
+// == Interrupts untils ==
+
+static void init_gpio_mapping() {
+    gpio_to_index[12] = ORIENTATION_SOUTH;
+    gpio_to_index[14] = ORIENTATION_WEST;
+    gpio_to_index[27] = ORIENTATION_EAST;
+    gpio_to_index[26] = ORIENTATION_NORTH;
+}
+
+// ISR(Interrupt Service Routine) handler
+static void IRAM_ATTR gpio_isr_handler(void* arg) {
+    uint32_t gpio_num = (uint32_t) arg;
+    int slave_id = gpio_to_index[gpio_num];
+
+    xQueueSendFromISR(gpio_evt_queue, &slave_id, NULL);
+}
+
+// Task to handle interrupt
+static void gpio_task(void* arg) {
+    uint32_t slave_id;
+
+    while(xQueueReceive(gpio_evt_queue, &slave_id, portMAX_DELAY)) {
+
+        // Bounds check
+        if (slave_id < 0 || slave_id >= NO_SLAVES) {
+            ESP_LOGW(TAG, "Invalid slave ID: %d", slave_id);
+            continue;
+        }
+
+        // Proccess de current interrupt
+        if (slaves[slave_id].initialized) {
+            memset(txdata[slave_id], (uint8_t)slave_id, SPI_MAX_TRN_SZ);     // Fill with test data
+            memset(rxdata[slave_id], 0, SPI_MAX_TRN_SZ);                             // Clear receive buffer
+            ESP_ERROR_CHECK(spi_async_transaction(slave_id, 
+                                                  txdata[slave_id], rxdata[slave_id], SPI_MAX_TRN_SZ, 
+                                                  completion_cb, NULL));
+            vTaskDelay(pdMS_TO_TICKS(1000));  // Small delay between transactions
+            ESP_LOGI(TAG, "Transaction started for slave %d", slave_id);
+        }
+    }
+}
+
 void app_main() {
 
-    /// SPI setup
+    //// SPI setup
 
     ESP_LOGI(TAG, "Starting Multi-Slave (>3) Interrupt-Based SPI Example");
     
@@ -536,9 +557,10 @@ void app_main() {
     
     // Add multiple SPI slaves (more than 3!)
     // Slaves with same clock speed and mode will share SPI device handles
-    for (int i = 0; i < NO_SLAVES; i++) {
-        ESP_ERROR_CHECK(add_spi_slave(i));  // Device i
-    }
+    ESP_ERROR_CHECK(add_spi_slave(ORIENTATION_NORTH));
+    ESP_ERROR_CHECK(add_spi_slave(ORIENTATION_SOUTH));
+    ESP_ERROR_CHECK(add_spi_slave(ORIENTATION_EAST));
+    ESP_ERROR_CHECK(add_spi_slave(ORIENTATION_WEST));
     
     // Show device assignments
     ESP_LOGI(TAG, "Device assignments:");
@@ -551,56 +573,37 @@ void app_main() {
         
     ESP_LOGI(TAG, "Starting async SPI communications with all %d slaves...", NO_SLAVES);
 
-    /// Interrupts setup
+    //// Interrupts setup
 
     init_gpio_mapping();
 
-    // Configure GPIO
+    // Configure GPIO INTR lines
     gpio_config_t io_conf = {
-        .intr_type = GPIO_INTR_NEGEDGE,     // Falling edge
+        .intr_type = GPIO_INTR_NEGEDGE,
         .mode = GPIO_MODE_INPUT,
-        .pin_bit_mask = (1ULL << GPIO_INPUT_PIN),
+        .pin_bit_mask = (1ULL << intr_pins[ORIENTATION_NORTH]) | (1ULL << intr_pins[ORIENTATION_SOUTH])
+                            | (1ULL << intr_pins[ORIENTATION_EAST]) | (1ULL << intr_pins[ORIENTATION_WEST]),
         .pull_up_en = GPIO_PULLUP_ENABLE,
-        .pull_down_en = GPIO_PULLDOWN_DISABLE,
-        .intr_enable = true
+        .pull_down_en = GPIO_PULLDOWN_DISABLE
     };
+
     gpio_config(&io_conf);
 
     // Create queue
     gpio_evt_queue = xQueueCreate(10, sizeof(uint32_t));
 
-    // Create a task to handle GPIO events
-    xTaskCreate(gpio_task, "gpio_task", 2048, NULL, 10, NULL);
-
     // Install ISR service and hook ISR handler
     gpio_install_isr_service(ESP_INTR_FLAG_DEFAULT);
-    gpio_isr_handler_add(GPIO_INPUT_PIN, gpio_isr_handler, (void*) GPIO_INPUT_PIN);
+    gpio_isr_handler_add(intr_pins[ORIENTATION_NORTH], gpio_isr_handler, (void*) intr_pins[ORIENTATION_NORTH]);
+    gpio_isr_handler_add(intr_pins[ORIENTATION_SOUTH], gpio_isr_handler, (void*) intr_pins[ORIENTATION_SOUTH]);
+    gpio_isr_handler_add(intr_pins[ORIENTATION_EAST], gpio_isr_handler, (void*) intr_pins[ORIENTATION_EAST]);
+    gpio_isr_handler_add(intr_pins[ORIENTATION_WEST], gpio_isr_handler, (void*) intr_pins[ORIENTATION_WEST]);
 
     ESP_LOGI(TAG, "GPIO interrupt example initialized");
 
-    current_slave_id = NO_INTR;
+    // Create a task to handle GPIO events
+    xTaskCreate(gpio_task, "gpio_task", 2048, NULL, 10, NULL);
 
-    while(1){
-
-        if (current_slave_id == NO_INTR)
-            continue;
-
-        // Proccess de current interrupt
-        if (slaves[current_slave_id].initialized) {
-            memset(txdata[current_slave_id], (uint8_t)current_slave_id, SPI_MAX_TRN_SZ);     // Fill with test data
-            memset(rxdata[current_slave_id], 0, SPI_MAX_TRN_SZ);                        // Clear receive buffer
-            ESP_ERROR_CHECK(spi_async_transaction(current_slave_id, 
-                                                  txdata[current_slave_id], rxdata[current_slave_id], SPI_MAX_TRN_SZ, 
-                                                  completion_cb, NULL));
-            vTaskDelay(pdMS_TO_TICKS(1000));  // Small delay between transactions
-            ESP_LOGI(TAG, "Transaction started for slave %d", current_slave_id);
-        }
-
-        // Wait for next interrupt
-        current_slave_id = NO_INTR;
-        
-    }
-    
     ESP_LOGI(TAG, "All transactions completed");
     cleanup_spi();
 }

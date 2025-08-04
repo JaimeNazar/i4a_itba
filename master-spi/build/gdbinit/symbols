@@ -18,8 +18,8 @@ end
 
 # Load bootloader symbols
 set confirm off
-    add-symbol-file /home/jasha/Downloads/master-spi/build/bootloader/bootloader.elf
+    add-symbol-file /home/jasha/work_repos/i4a_itba/master-spi/build/bootloader/bootloader.elf
 set confirm on
 
 # Load application symbols
-file /home/jasha/Downloads/master-spi/build/master-spi.elf
+file /home/jasha/work_repos/i4a_itba/master-spi/build/master-spi.elf

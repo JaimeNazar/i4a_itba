@@ -39,12 +39,6 @@ endif()
 
 if(NOT CMAKE_INSTALL_LOCAL_ONLY)
   # Include the install script for the subdirectory.
-  include("/home/jasha/Downloads/master-spi/build/esp-idf/mbedtls/mbedtls/cmake_install.cmake")
+  include("/home/jasha/work_repos/i4a_itba/master-spi/build/esp-idf/mbedtls/mbedtls/cmake_install.cmake")
 endif()
 
-string(REPLACE ";" "\n" CMAKE_INSTALL_MANIFEST_CONTENT
-       "${CMAKE_INSTALL_MANIFEST_FILES}")
-if(CMAKE_INSTALL_LOCAL_ONLY)
-  file(WRITE "/home/jasha/Downloads/master-spi/build/esp-idf/mbedtls/install_local_manifest.txt"
-     "${CMAKE_INSTALL_MANIFEST_CONTENT}")
-endif()

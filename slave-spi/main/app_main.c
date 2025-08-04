@@ -20,6 +20,8 @@
 #define PIN_NUM_CLK  18
 #define PIN_NUM_CS   5
 
+#define PIN_NUM_INTR 26
+
 // Other SPI configuration constants
 #define SPI_CLOCK_SPEED_HZ  500000ULL  // 1 MHz
 #define SPI_DUTY_CYCLE      128         // 50% duty cycle
@@ -247,4 +249,15 @@ void app_main(void) {
     xTaskCreate(status_task, "status_task", 2048, NULL, 3, NULL);
     
     ESP_LOGI(TAG, "SPI Slave started successfully, waiting for master...");
+
+    // Interrupt master every 5 seconds
+    while(1) {
+        vTaskDelay(pdMS_TO_TICKS(5000)); 
+
+        // Trigger iterrupt, pull the INTR line low to notify AP
+
+        gpio_set_level(PIN_NUM_INTR, 0);
+        vTaskDelay(pdMS_TO_TICKS(1));  // Short pulse
+        gpio_set_level(PIN_NUM_INTR, 1);  // Return to idle (high)
+    }
 }

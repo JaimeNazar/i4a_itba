@@ -1,4 +1,4 @@
-/* * Data converted from /home/jasha/Downloads/master-spi/build/esp-idf/mbedtls/x509_crt_bundle
+/* * Data converted from /home/jasha/work_repos/i4a_itba/master-spi/build/esp-idf/mbedtls/x509_crt_bundle
  */
 .data
 #if !defined (__APPLE__) && !defined (__linux__)
