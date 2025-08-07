@@ -20,7 +20,7 @@
 #define PIN_NUM_CLK  18
 #define PIN_NUM_CS   5
 
-#define PIN_NUM_INTR 26
+#define PIN_NUM_INTR 12
 
 // Other SPI configuration constants
 #define SPI_CLOCK_SPEED_HZ  500000ULL  // 1 MHz
@@ -68,6 +68,8 @@ void spi_slave_pre_trans_cb(spi_slave_transaction_t *trans) {
 void spi_slave_post_trans_cb(spi_slave_transaction_t *trans) {
     // Signal that transaction is complete
     BaseType_t xHigherPriorityTaskWoken = pdFALSE;
+    
+    ESP_EARLY_LOGI(TAG, "Post-trans callback called");
     
     // Prepare data to send to processing task
     spi_transaction_data_t trans_data;
@@ -146,6 +148,7 @@ void spi_slave_task(void *pvParameters) {
     esp_err_t ret;
     
     while (1) {
+
         // Clear buffers
         memset(rx_buffer, 0, SPI_BUFFER_SIZE);
         //memset(tx_buffer, 0, SPI_BUFFER_SIZE);
@@ -158,12 +161,20 @@ void spi_slave_task(void *pvParameters) {
         
         // Queue transaction and wait for completion
         ret = spi_slave_queue_trans(SPI_HOST_USED, &trans, portMAX_DELAY);
+
         if (ret != ESP_OK) {
             ESP_LOGE(TAG, "Failed to queue transaction: %s", esp_err_to_name(ret));
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
         }
         
+        // Trigger interrupt, pull the INTR line low to notify AP
+        ESP_LOGI(TAG, "Interrupting master with pin %d", PIN_NUM_INTR);
+
+        gpio_set_level(PIN_NUM_INTR, 0);
+        vTaskDelay(pdMS_TO_TICKS(1));  // Short pulse
+        gpio_set_level(PIN_NUM_INTR, 1);  // Return to idle (high)
+
         // Wait for transaction to complete (signaled by ISR)
         if (xSemaphoreTake(spi_trans_semaphore, portMAX_DELAY) == pdTRUE) {
             // Get transaction result
@@ -247,17 +258,19 @@ void app_main(void) {
     xTaskCreate(spi_slave_task, "spi_slave_task", 4096, NULL, 6, NULL);
     xTaskCreate(spi_data_processing_task, "spi_data_proc", 4096, NULL, 5, NULL);
     xTaskCreate(status_task, "status_task", 2048, NULL, 3, NULL);
-    
-    ESP_LOGI(TAG, "SPI Slave started successfully, waiting for master...");
 
-    // Interrupt master every 5 seconds
-    while(1) {
-        vTaskDelay(pdMS_TO_TICKS(5000)); 
+    // Interrupt pin configuration
+    gpio_config_t io_conf = {
+        .mode = GPIO_MODE_OUTPUT,
+        .pin_bit_mask = (1ULL << PIN_NUM_INTR),
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,  // this is irrelevant on output pins
+    };
 
-        // Trigger iterrupt, pull the INTR line low to notify AP
+    gpio_config(&io_conf);
+    gpio_set_level(PIN_NUM_INTR, 1);  // Idle high
 
-        gpio_set_level(PIN_NUM_INTR, 0);
-        vTaskDelay(pdMS_TO_TICKS(1));  // Short pulse
-        gpio_set_level(PIN_NUM_INTR, 1);  // Return to idle (high)
-    }
+    ESP_LOGI(TAG, "SPI Slave started successfully...");
+
 }

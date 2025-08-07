@@ -515,9 +515,9 @@ static void init_gpio_mapping() {
 
 // ISR(Interrupt Service Routine) handler
 static void IRAM_ATTR gpio_isr_handler(void* arg) {
-    uint32_t gpio_num = (uint32_t) arg;
-    int slave_id = gpio_to_index[gpio_num];
 
+    int slave_id = (int) arg;
+    
     xQueueSendFromISR(gpio_evt_queue, &slave_id, NULL);
 }
 
@@ -526,6 +526,8 @@ static void gpio_task(void* arg) {
     uint32_t slave_id;
 
     while(xQueueReceive(gpio_evt_queue, &slave_id, portMAX_DELAY)) {
+
+        ESP_LOGI(TAG, "Interrupt request from slave %d", slave_id);
 
         // Bounds check
         if (slave_id < 0 || slave_id >= NO_SLAVES) {
@@ -538,11 +540,15 @@ static void gpio_task(void* arg) {
             memset(txdata[slave_id], (uint8_t)slave_id, SPI_MAX_TRN_SZ);     // Fill with test data
             memset(rxdata[slave_id], 0, SPI_MAX_TRN_SZ);                             // Clear receive buffer
             ESP_ERROR_CHECK(spi_async_transaction(slave_id, 
-                                                  txdata[slave_id], rxdata[slave_id], SPI_MAX_TRN_SZ, 
-                                                  completion_cb, NULL));
-            vTaskDelay(pdMS_TO_TICKS(1000));  // Small delay between transactions
+                                                txdata[slave_id], rxdata[slave_id], SPI_MAX_TRN_SZ, 
+                                                completion_cb, NULL));
+                                                    
             ESP_LOGI(TAG, "Transaction started for slave %d", slave_id);
         }
+        
+        // TODO: Avoid requests pileup
+        // Wait between requests
+        vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }
 
@@ -593,17 +599,20 @@ void app_main() {
     gpio_evt_queue = xQueueCreate(10, sizeof(uint32_t));
 
     // Install ISR service and hook ISR handler
-    gpio_install_isr_service(ESP_INTR_FLAG_DEFAULT);
-    gpio_isr_handler_add(intr_pins[ORIENTATION_NORTH], gpio_isr_handler, (void*) intr_pins[ORIENTATION_NORTH]);
-    gpio_isr_handler_add(intr_pins[ORIENTATION_SOUTH], gpio_isr_handler, (void*) intr_pins[ORIENTATION_SOUTH]);
-    gpio_isr_handler_add(intr_pins[ORIENTATION_EAST], gpio_isr_handler, (void*) intr_pins[ORIENTATION_EAST]);
-    gpio_isr_handler_add(intr_pins[ORIENTATION_WEST], gpio_isr_handler, (void*) intr_pins[ORIENTATION_WEST]);
+    ESP_ERROR_CHECK(gpio_install_isr_service(ESP_INTR_FLAG_DEFAULT));
+
+    gpio_isr_handler_add(intr_pins[ORIENTATION_NORTH], gpio_isr_handler, (void *)ORIENTATION_NORTH);
+    gpio_isr_handler_add(intr_pins[ORIENTATION_SOUTH], gpio_isr_handler, (void *)ORIENTATION_SOUTH);
+    gpio_isr_handler_add(intr_pins[ORIENTATION_EAST], gpio_isr_handler, (void *)ORIENTATION_EAST);
+    gpio_isr_handler_add(intr_pins[ORIENTATION_WEST], gpio_isr_handler, (void *)ORIENTATION_WEST);
 
     ESP_LOGI(TAG, "GPIO interrupt example initialized");
 
     // Create a task to handle GPIO events
     xTaskCreate(gpio_task, "gpio_task", 2048, NULL, 10, NULL);
 
-    ESP_LOGI(TAG, "All transactions completed");
-    cleanup_spi();
+    vTaskSuspend(NULL);  // suspends the current task (app_main) and only answer interrupts
+
+   // ESP_LOGI(TAG, "All transactions completed");
+   // cleanup_spi();
 }

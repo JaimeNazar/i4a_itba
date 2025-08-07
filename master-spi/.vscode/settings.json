@@ -18,5 +18,5 @@
     "--compile-commands-dir=${workspaceFolder}\\build"
   ],
   "idf.flashType": "UART",
-  "idf.port": "/dev/ttyS15"
+  "idf.port": "/dev/ttyUSB1"
 }
