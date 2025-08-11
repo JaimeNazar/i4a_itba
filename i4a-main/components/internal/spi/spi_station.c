@@ -1,0 +1,157 @@
+#include "spi_station.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+
+#include "ring_link_payload.h"
+
+
+static spi_device_handle_t s_spi_device_handle = {0};
+static const char* TAG = "==> SPI";
+
+#define NUM_BUFFERS  8
+
+static ring_link_payload_t buffer_pool[NUM_BUFFERS];        // Buffers preasignados
+static QueueHandle_t free_buf_queue = NULL;       // Buffers libres
+static QueueHandle_t spi_rx_queue = NULL;         // Mensajes recibidos
+
+static void spi_polling_task(void *pvParameters) {
+    ring_link_payload_t *payload;
+
+    while (1) {
+        // Esperar un buffer libre del pool
+        if (xQueueReceive(free_buf_queue, &payload, portMAX_DELAY) != pdTRUE) continue;
+
+        spi_slave_transaction_t t = { 0 };
+        t.length = SPI_BUFFER_SIZE * 8;
+        t.rx_buffer = payload;
+
+        esp_err_t ret = spi_slave_transmit(SPI_RECEIVER_HOST, &t, portMAX_DELAY);
+        if (ret != ESP_OK) {
+            // Si hubo error, devolver el buffer al pool
+            ESP_LOGE(TAG, "Failed to spi_slave_queue_trans");
+            xQueueSend(free_buf_queue, &payload, 0);
+        }
+        taskYIELD();
+    }
+}
+
+void IRAM_ATTR spi_post_trans_cb(spi_slave_transaction_t *trans) {
+    ring_link_payload_t *payload = (ring_link_payload_t *) trans->rx_buffer;
+
+    BaseType_t xHigherPriorityTaskWoken = pdFALSE;
+
+    if (xQueueSendFromISR(spi_rx_queue, &payload, &xHigherPriorityTaskWoken) != pdTRUE) {
+        // Cola llena, descartar el mensaje (¡devolver buffer!)
+        xQueueSendFromISR(free_buf_queue, &payload, &xHigherPriorityTaskWoken);
+    }
+
+    if (xHigherPriorityTaskWoken) portYIELD_FROM_ISR();
+}
+
+/* 
+ * Set up the pin used to send the INTR signal to the master.
+ * The interrupt will be triggered on a signal edge(falling), detected by the master.
+ */
+static esp_err_t spi_int_init() {
+
+    ESP_LOGD(TAG, "Setting up interrupt pin");
+
+    // Interrupt pin configuration
+    gpio_config_t io_conf = {
+        .mode           = GPIO_MODE_OUTPUT,
+        .pin_bit_mask   = (1ULL << SPI_GPIO_INTR),
+        .pull_up_en     = GPIO_PULLUP_DISABLE,
+        .pull_down_en   = GPIO_PULLDOWN_DISABLE,
+        .intr_type      = GPIO_INTR_DISABLE,  // This is irrelevant on output pins
+    };
+
+    gpio_config(&io_conf);
+    gpio_set_level(SPI_GPIO_INTR, 1);  // Idle high
+
+    return ESP_OK;
+}
+
+esp_err_t spi_init(QueueHandle_t **rx_queue) {
+
+    ESP_LOGD(TAG, "Setting up SPI bus");
+
+    // SPI bus setup
+    spi_bus_config_t buscfg={
+        .mosi_io_num    =   SPI_GPIO_MOSI,
+        .miso_io_num    =   SPI_GPIO_MISO,
+        .sclk_io_num    =   SPI_GPIO_SCLK,
+        .quadwp_io_num  =   -1,
+        .quadhd_io_num  =   -1,
+    };
+
+    // Configuration for the SPI slave interface
+    spi_slave_interface_config_t slvcfg={
+        .mode           =   SPI_MODE,                     // SPI mode 0 
+        .spics_io_num   =   SPI_GPIO_CS,
+        .queue_size     =   SPI_QUEUE_SIZE,
+        .flags          =   0,
+        //.post_setup_cb=spi_post_setup_cb,
+        .post_trans_cb=spi_post_trans_cb
+    };
+
+    // Initialize SPI slave interface
+    ESP_ERROR_CHECK(spi_slave_initialize(SPI_HOST_USED, &buscfg, &slvcfg, SPI_DMA_CH_AUTO));
+
+    // Initialize RX queues
+    free_buf_queue = xQueueCreate(NUM_BUFFERS, sizeof(ring_link_payload_t *));
+    spi_rx_queue = xQueueCreate(NUM_BUFFERS, sizeof(ring_link_payload_t *));
+
+    if (free_buf_queue == NULL || spi_rx_queue == NULL) {
+        ESP_LOGE(TAG, "Failed to create queue");
+        return ESP_FAIL;
+    }
+    *rx_queue = &spi_rx_queue;
+
+    // Initialize RX buffers
+    for (int i = 0; i < NUM_BUFFERS; i++) {
+        ring_link_payload_t *ptr = &buffer_pool[i];
+        xQueueSend(free_buf_queue, &ptr, 0);
+    }
+
+    // inicializo tarea de polling
+    xTaskCreatePinnedToCore(spi_polling_task, "spi_polling_task", 4096, NULL, 10, NULL, 1);
+
+    // Setup interrupt pin
+    ESP_ERROR_CHECK(spi_int_init());
+
+    return ESP_OK;
+}
+
+/*
+ * Triggers INTR and waits for master response before transmiting
+*/
+esp_err_t spi_transmit(void *p, size_t len) {
+    ring_link_payload_t* payload = (ring_link_payload_t*)p;
+
+    ESP_LOGD(TAG, "Pre-transmit payload - Type: 0x%02x, ID: %d, TTL: %d", 
+             payload->buffer_type, payload->id, payload->ttl);
+
+    spi_slave_transaction_t t = {
+        .length = len * 8,
+        .tx_buffer = p,
+        .rx_buffer = NULL,         // TODO: Handle RX data here too
+    };
+    
+    // NOTE: Another way is to keep the pin low until the master engages
+
+    // Interrupt master
+    gpio_set_level(SPI_GPIO_INTR, 0);
+    vTaskDelay(pdMS_TO_TICKS(1));       // Short pulse
+    gpio_set_level(SPI_GPIO_INTR, 1);  // Return to idle (high)
+
+    // Enqueue and wait for master
+    return spi_slave_queue_trans(SPI_HOST_USED, &t, portMAX_DELAY);
+}
+
+// TODO: Change to TX queue and process end of comms with master
+
+esp_err_t spi_free_rx_buffer(void *p)
+{
+    xQueueSend(free_buf_queue, &p, 0);
+    return ESP_OK;
+}
