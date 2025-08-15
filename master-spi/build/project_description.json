@@ -1,7 +1,7 @@
 {
     "version":            "1.2",
     "project_name":       "master-spi",
-    "project_version":    "a147a37-dirty",
+    "project_version":    "9876bd0-dirty",
     "project_path":       "/home/jasha/work_repos/i4a_itba/master-spi",
     "idf_path":           "/home/jasha/esp/v5.5/esp-idf",
     "build_dir":          "/home/jasha/work_repos/i4a_itba/master-spi/build",

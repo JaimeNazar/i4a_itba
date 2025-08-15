@@ -115,7 +115,6 @@ typedef struct {
 #define deselect_slave(slave_index)   gpio_set_level(slaves[slave_index].cs_pin, 1)
 
 // == SPI untils ==
-
 void deselect_all_slaves() {
     for (int i = 0; i < NO_SLAVES; i++) {
         if (slaves[i].initialized) {
@@ -347,68 +346,6 @@ esp_err_t add_spi_slave(int slave_index) {
     return ESP_OK;
 }
 
-// Generic async transaction function
-esp_err_t spi_async_transaction(int slave_index, 
-                               uint8_t *tx_buffer, uint8_t *rx_buffer, size_t len,
-                               spi_completion_cb_t completion_cb, void *user_data) {
-    
-    if (slave_index >= NO_SLAVES || !slaves[slave_index].initialized) {
-        ESP_LOGE(TAG, "Invalid or uninitialized slave index %d", slave_index);
-        return ESP_ERR_INVALID_ARG;
-    }
-    
-    // Get free transaction from pool
-    spi_async_trans_t *async_trans;
-    if (xQueueReceive(free_trans_queue, &async_trans, pdMS_TO_TICKS(100)) != pdTRUE) {
-        ESP_LOGE(TAG, "No free transactions available");
-        return ESP_ERR_NO_MEM;
-    }
-    
-    // Configure async transaction
-    async_trans->slave_index   = slave_index;
-    async_trans->tx_data       = tx_buffer;
-    async_trans->rx_data       = rx_buffer;
-    async_trans->length        = len;
-    async_trans->completion_cb = completion_cb;
-    async_trans->user_data     = user_data;
-    async_trans->in_use        = true;
-
-    // Configure SPI transaction
-    memset(&async_trans->spi_trans, 0, sizeof(spi_transaction_t));
-    async_trans->spi_trans.length    = len * 8;
-    async_trans->spi_trans.user      = async_trans;
-    async_trans->spi_trans.tx_buffer = tx_buffer;
-    async_trans->spi_trans.rx_buffer = rx_buffer;
-
-    // Increment pending transaction counter
-    if (xSemaphoreTake(spi_mutex, pdMS_TO_TICKS(100))) {
-        slaves[slave_index].pending_transactions++;
-        xSemaphoreGive(spi_mutex);
-    }
-    
-    // Get the appropriate device handle
-    int device_index = slaves[slave_index].device_index;
-    spi_device_handle_t device_handle = spi_devices[device_index].handle;
-    
-    // Queue the transaction
-    esp_err_t ret = spi_device_queue_trans(device_handle, &async_trans->spi_trans, portMAX_DELAY);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to queue SPI transaction for slave %d", slave_index);
-        
-        // Cleanup on failure
-        if (xSemaphoreTake(spi_mutex, pdMS_TO_TICKS(100))) {
-            slaves[slave_index].pending_transactions--;
-            xSemaphoreGive(spi_mutex);
-        }
-        async_trans->in_use = false;
-        xQueueSend(free_trans_queue, &async_trans, 0);
-        return ret;
-    }
-    
-    ESP_LOGI(TAG, "Queued async transaction for slave %d (device %d)", slave_index, device_index);
-    return ESP_OK;
-}
-
 // Get number of pending transactions for a slave
 int spi_get_pending_transactions(int slave_index) {
     if (slave_index < 0 || slave_index >= NO_SLAVES) {
@@ -525,7 +462,8 @@ static void IRAM_ATTR gpio_isr_handler(void* arg) {
 static void gpio_task(void* arg) {
     uint32_t slave_id;
 
-    while(xQueueReceive(gpio_evt_queue, &slave_id, portMAX_DELAY)) {
+    while(1) {
+        xQueueReceive(gpio_evt_queue, &slave_id, portMAX_DELAY);
 
         ESP_LOGI(TAG, "Interrupt request from slave %d", slave_id);
 
@@ -539,11 +477,19 @@ static void gpio_task(void* arg) {
         if (slaves[slave_id].initialized) {
             memset(txdata[slave_id], (uint8_t)slave_id, SPI_MAX_TRN_SZ);     // Fill with test data
             memset(rxdata[slave_id], 0, SPI_MAX_TRN_SZ);                             // Clear receive buffer
-            ESP_ERROR_CHECK(spi_async_transaction(slave_id, 
-                                                txdata[slave_id], rxdata[slave_id], SPI_MAX_TRN_SZ, 
-                                                completion_cb, NULL));
-                                                    
-            ESP_LOGI(TAG, "Transaction started for slave %d", slave_id);
+
+            spi_transaction_t trans = { 0 };
+            trans.length = SPI_MAX_TRN_SZ;
+            trans.rx_buffer = rxdata[slave_id];
+            trans.tx_buffer = txdata[slave_id];
+
+            //esp_err_t ret = spi_device_transmit(SPI_HOST_USED, &t, portMAX_DELAY);
+
+            // Get the appropriate device handle
+            int device_index = slaves[slave_id].device_index;
+            spi_device_handle_t device_handle = spi_devices[device_index].handle;
+            
+            esp_err_t ret = spi_device_transmit(device_handle, &trans);
         }
         
         // TODO: Avoid requests pileup
