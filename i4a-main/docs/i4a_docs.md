@@ -89,6 +89,8 @@ Transmits and recieves payloads via the SPI ring. Used by netif and internal.
 
 The ring has a set amount of buffers in circulation, stored in two queues, one with the ones with rx data and one with the unsused ones. If is has a free buffer in the queue, then it will wait for transmission from master and fill that buffer.
 
+It polls its master until it recieves something.
+
 ### TX
 
 It just acts as a master, can freely transmit data to its slave when it wants to.

@@ -6,7 +6,7 @@
 
 
 static spi_device_handle_t s_spi_device_handle = {0};
-static const char* TAG = "==> SPI";
+static const char* TAG = "==> SPI_STATION";
 
 #define NUM_BUFFERS  8
 
@@ -14,6 +14,9 @@ static ring_link_payload_t buffer_pool[NUM_BUFFERS];        // Buffers preasigna
 static QueueHandle_t free_buf_queue = NULL;       // Buffers libres
 static QueueHandle_t spi_rx_queue = NULL;         // Mensajes recibidos
 
+/*
+ * Wait for a free buffer and poll the master for new data
+*/
 static void spi_polling_task(void *pvParameters) {
     ring_link_payload_t *payload;
 
@@ -137,15 +140,17 @@ esp_err_t spi_transmit(void *p, size_t len) {
         .rx_buffer = NULL,         // TODO: Handle RX data here too
     };
     
+    // Enqueue and wait for master
+    ESP_ERROR_CHECK(spi_slave_queue_trans(SPI_HOST_USED, &t, portMAX_DELAY));
+
     // NOTE: Another way is to keep the pin low until the master engages
 
     // Interrupt master
     gpio_set_level(SPI_GPIO_INTR, 0);
     vTaskDelay(pdMS_TO_TICKS(1));       // Short pulse
-    gpio_set_level(SPI_GPIO_INTR, 1);  // Return to idle (high)
+    gpio_set_level(SPI_GPIO_INTR, 1);   // Return to idle (high)
 
-    // Enqueue and wait for master
-    return spi_slave_queue_trans(SPI_HOST_USED, &t, portMAX_DELAY);
+    return ESP_OK;
 }
 
 // TODO: Change to TX queue and process end of comms with master
