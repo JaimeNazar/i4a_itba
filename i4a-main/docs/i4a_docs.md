@@ -94,3 +94,8 @@ It polls its master until it recieves something.
 ### TX
 
 It just acts as a master, can freely transmit data to its slave when it wants to.
+
+# New star topology implmentation
+
+For now, the AP will not support async transmissions, only blocking. 
+The async system was dropped due to the manual CS setup, meaning that the state in which the async transmission start is undefined.

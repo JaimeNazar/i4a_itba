@@ -1,11 +1,21 @@
-#include "spi.h"
+#include "spi_ap.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 
 #include "ring_link_payload.h"
 
-static spi_device_handle_t s_spi_device_handle = {0};
 static const char* TAG = "==> SPI_AP";
+
+// SPI transaction structure
+typedef struct {
+    int                 slave_index;
+    uint8_t             *tx_data;
+    uint8_t             *rx_data;
+    size_t              length;
+    void                *user_data;
+    spi_transaction_t   spi_trans;
+    bool                in_use;
+} spi_trans_t;
 
 // SPI slave configuration
 typedef struct {
@@ -15,6 +25,17 @@ typedef struct {
     int         pending_transactions;
     bool        initialized;
 } spi_slave_config_t;
+
+// SPI device handle mapping
+typedef struct {
+    spi_device_handle_t handle;
+    bool                in_use;
+} spi_device_t;
+
+// Global variables
+static spi_slave_config_t slaves[SPI_NO_SLAVES];
+static spi_device_t       spi_devices[SPI_MAX_DEVICES]; // The actual 3 devices that the SPI bus support
+static spi_trans_t        current_trans;
 
 // CS pins for multiple slaves, N=0, S, E, W.
 static const int cs_pins[] = {5, 4, 17, 16};
@@ -41,17 +62,69 @@ static void spi_deselect_all_slaves() {
     }
 }
 
-void IRAM_ATTR spi_post_trans_cb(spi_slave_transaction_t *trans) {
-    ring_link_payload_t *payload = (ring_link_payload_t *) trans->rx_buffer;
-
-    BaseType_t xHigherPriorityTaskWoken = pdFALSE;
-
-    if (xQueueSendFromISR(spi_rx_queue, &payload, &xHigherPriorityTaskWoken) != pdTRUE) {
-        // Cola llena, descartar el mensaje (¡devolver buffer!)
-        xQueueSendFromISR(free_buf_queue, &payload, &xHigherPriorityTaskWoken);
+// Pre-transmission callback - select the correct CS
+void cs_pre_cb(spi_transaction_t *t) {
+    spi_trans_t *trans = (spi_trans_t*)t->user;
+    if (trans) {
+        spi_deselect_all_slaves();                     // Set all CS pins high first (deselect all)
+        select_slave(trans->slave_index);              // Then select the target slave
     }
+}
 
-    if (xHigherPriorityTaskWoken) portYIELD_FROM_ISR();
+// Post-transmission callback - deselect all CS pins
+void cs_post_cb(spi_transaction_t *t) {
+    spi_trans_t *trans = (spi_trans_t*)t->user;
+    if (trans) {
+        // Deselect all slaves
+        spi_deselect_all_slaves();
+        
+        // Now set it as free to use
+        trans->in_use = false;
+    }
+}
+
+/*
+ * Create an SPI device handle with matching parameters
+ */
+int create_spi_device(int slave_index) {
+    
+    if (slave_index < 0 || slave_index >= SPI_NO_SLAVES) {
+        ESP_LOGE(TAG, "Invalid slave index %d", slave_index);
+        return -1;
+    }
+    // Which device to use based on slave index
+    int device_index = slave_index % SPI_MAX_DEVICES;
+
+    ESP_LOGD(TAG, "Creating SPI device for slave %d (device index %d)", slave_index, device_index);
+    // If it hasn't been created yet, create a new one
+    if (!spi_devices[device_index].in_use) {
+        spi_device_interface_config_t devcfg = {
+                .spics_io_num       = -1,  // Manual CS control
+                .queue_size=SPI_QUEUE_SIZE,
+                .flags=0,
+                .command_bits       = SPI_CMD_BITS,
+                .address_bits       = SPI_ADDRESS_BITS,
+                .dummy_bits         = SPI_DUMMY_BITS,
+                .clock_speed_hz     = SPI_CLOCK_SPEED_HZ,
+                .duty_cycle_pos     = SPI_DUTY_CYCLE,
+                .cs_ena_posttrans   = SPI_ENAPOSTRANS,
+                .queue_size         = SPI_QUEUE_SIZE,
+                .pre_cb             = cs_pre_cb,
+                .post_cb            = cs_post_cb,
+            };
+            ESP_LOGD(TAG, "Creating SPI device for slave %d (device index %d)", slave_index, device_index);
+            esp_err_t ret = spi_bus_add_device(SPI_HOST_USED, &devcfg, &spi_devices[device_index].handle);
+            if (ret != ESP_OK) {
+                ESP_LOGI(TAG, "Creating SPI device for slave %d (device index %d)", slave_index, device_index);
+                ESP_LOGE(TAG, "Failed to add SPI device %d", device_index);
+                return -1;
+            }
+            ESP_LOGD(TAG, "Creating SPI device for slave %d (device index %d)", slave_index, device_index);
+            spi_devices[device_index].in_use = true;
+
+            ESP_LOGD(TAG, "Created SPI device %d ", device_index);
+    }
+    return device_index;
 }
 
 // ISR(Interrupt Service Routine) handler
@@ -93,19 +166,27 @@ static void gpio_int_task(void* arg) {
             t.length = SPI_BUFFER_SIZE * 8;
             t.rx_buffer = payload;
 
-            //esp_err_t ret = spi_device_transmit(SPI_HOST_USED, &t, portMAX_DELAY);
-
             // Get the appropriate device handle
             int device_index = slaves[slave_id].device_index;
             spi_device_handle_t device_handle = spi_devices[device_index].handle;
             
-            esp_err_t ret = spi_device_transmit(device_handle, &trans);          
+            // Blocking transmission
+            esp_err_t ret = spi_device_transmit(device_handle, &t);          
 
             if (ret != ESP_OK) {
                 // Si hubo error, devolver el buffer al pool
                 ESP_LOGE(TAG, "Failed to spi_slave_queue_trans");
                 xQueueSend(free_buf_queue, &payload, 0);
             }
+
+            BaseType_t xHigherPriorityTaskWoken = pdFALSE;
+
+            // Enqueue rx buffer for processing
+            if (xQueueSendFromISR(spi_rx_queue, &payload, &xHigherPriorityTaskWoken) != pdTRUE) {
+                // Cola llena, descartar el mensaje (¡devolver buffer!)
+                xQueueSendFromISR(free_buf_queue, &payload, &xHigherPriorityTaskWoken);
+            }
+
         }
         
         // TODO: Avoid requests pileup
@@ -156,22 +237,12 @@ esp_err_t spi_add_slave(int slave_index) {
 }
 
 // Initialize SPI bus
-static esp_err_t api_init_bus() {
+static esp_err_t spi_init_bus() {
     esp_err_t ret;
     
     // Initialize arrays
     memset(slaves, 0, sizeof(slaves));
     memset(spi_devices, 0, sizeof(spi_devices));
-    for (int i = 0; i < SPI_NO_SLAVES; i++) {
-        memset(txdata[i], 0, SPI_MAX_TRN_SZ);
-        memset(rxdata[i], 0, SPI_MAX_TRN_SZ);
-    }
-  
-    // Initialize transaction system first
-    ret = init_transaction_system();
-    if (ret != ESP_OK) {
-        return ret;
-    }
     
     //Configuration for the SPI device on the other side of the bus
     spi_device_interface_config_t devcfg={
@@ -187,15 +258,11 @@ static esp_err_t api_init_bus() {
         .queue_size=SPI_QUEUE_SIZE
     };
 
-    //Initialize the SPI bus and add the device we want to send stuff to.
-    ESP_ERROR_CHECK(spi_bus_initialize(SPI_HOST_USED, &buscfg, SPI_DMA_CH_AUTO));
-    ESP_ERROR_CHECK(spi_bus_add_device(SPI_HOST_USED, &devcfg, &s_spi_device_handle));
-
     // Configure SPI bus
     spi_bus_config_t buscfg = {
         .miso_io_num        = SPI_GPIO_MISO,
         .mosi_io_num        = SPI_GPIO_MOSI,
-        .sclk_io_num        = SPI_GPIO_CLK,
+        .sclk_io_num        = SPI_GPIO_SCLK,
         .quadwp_io_num      = -1,
         .quadhd_io_num      = -1,
         .max_transfer_sz    = SPI_MAX_TRN_SZ,
@@ -207,6 +274,9 @@ static esp_err_t api_init_bus() {
         ESP_LOGE(TAG, "Failed to initialize SPI bus");
         return ret;
     }
+
+    //Initialize the SPI bus and add the device we want to send stuff to.
+    ESP_ERROR_CHECK(spi_bus_initialize(SPI_HOST_USED, &buscfg, SPI_DMA_CH_AUTO));
     
     ESP_LOGD(TAG, "SPI bus initialized successfully");
     return ESP_OK;
@@ -219,10 +289,10 @@ esp_err_t spi_init(QueueHandle_t **rx_queue) {
 
     // Add multiple SPI slaves (more than 3!)
     // Slaves with same clock speed and mode will share SPI device handles
-    ESP_ERROR_CHECK(spi_add_slave(config_orientation_t.CONFIG_ORIENTATION_NORTH));
-    ESP_ERROR_CHECK(spi_add_slave(config_orientation_t.CONFIG_ORIENTATION_SOUTH));
-    ESP_ERROR_CHECK(spi_add_slave(config_orientation_t.CONFIG_ORIENTATION_EAST));
-    ESP_ERROR_CHECK(spi_add_slave(config_orientation_t.CONFIG_ORIENTATION_WEST));
+    ESP_ERROR_CHECK(spi_add_slave(CONFIG_ORIENTATION_NORTH));
+    ESP_ERROR_CHECK(spi_add_slave(CONFIG_ORIENTATION_SOUTH));
+    ESP_ERROR_CHECK(spi_add_slave(CONFIG_ORIENTATION_EAST));
+    ESP_ERROR_CHECK(spi_add_slave(CONFIG_ORIENTATION_WEST));
 
     // Show device assignments
     ESP_LOGD(TAG, "Device assignments:");
@@ -239,10 +309,10 @@ esp_err_t spi_init(QueueHandle_t **rx_queue) {
     gpio_config_t io_conf = {
         .intr_type = GPIO_INTR_NEGEDGE,
         .mode = GPIO_MODE_INPUT,
-        .pin_bit_mask = (1ULL << intr_pins[config_orientation_t.CONFIG_ORIENTATION_NORTH]) 
-                        | (1ULL << intr_pins[config_orientation_t.CONFIG_ORIENTATION_SOUTH])
-                        | (1ULL << intr_pins[config_orientation_t.CONFIG_ORIENTATION_EAST]) 
-                        | (1ULL << intr_pins[config_orientation_t.CONFIG_ORIENTATION_WEST]),
+        .pin_bit_mask = (1ULL << intr_pins[CONFIG_ORIENTATION_NORTH]) 
+                        | (1ULL << intr_pins[CONFIG_ORIENTATION_SOUTH])
+                        | (1ULL << intr_pins[CONFIG_ORIENTATION_EAST]) 
+                        | (1ULL << intr_pins[CONFIG_ORIENTATION_WEST]),
         .pull_up_en = GPIO_PULLUP_ENABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE
     };
@@ -256,17 +326,17 @@ esp_err_t spi_init(QueueHandle_t **rx_queue) {
     ESP_ERROR_CHECK(gpio_install_isr_service(ESP_INTR_FLAG_DEFAULT));
 
     // Setup interrupt pins
-    gpio_isr_handler_add(intr_pins[config_orientation_t.CONFIG_ORIENTATION_NORTH], gpio_isr_handler, 
-        (void *)config_orientation_t.CONFIG_ORIENTATION_NORTH);
+    gpio_isr_handler_add(intr_pins[CONFIG_ORIENTATION_NORTH], gpio_isr_handler, 
+        (void *)CONFIG_ORIENTATION_NORTH);
 
-    gpio_isr_handler_add(intr_pins[config_orientation_t.CONFIG_ORIENTATION_SOUTH], gpio_isr_handler, 
-        (void *)config_orientation_t.CONFIG_ORIENTATION_SOUTH);
+    gpio_isr_handler_add(intr_pins[CONFIG_ORIENTATION_SOUTH], gpio_isr_handler, 
+        (void *)CONFIG_ORIENTATION_SOUTH);
 
-    gpio_isr_handler_add(intr_pins[config_orientation_t.CONFIG_ORIENTATION_EAST], gpio_isr_handler, 
-        (void *)config_orientation_t.CONFIG_ORIENTATION_EAST);
+    gpio_isr_handler_add(intr_pins[CONFIG_ORIENTATION_EAST], gpio_isr_handler, 
+        (void *)CONFIG_ORIENTATION_EAST);
 
-    gpio_isr_handler_add(intr_pins[config_orientation_t.CONFIG_ORIENTATION_WEST], gpio_isr_handler, 
-        (void *)config_orientation_t.CONFIG_ORIENTATION_WEST);
+    gpio_isr_handler_add(intr_pins[CONFIG_ORIENTATION_WEST], gpio_isr_handler, 
+        (void *)CONFIG_ORIENTATION_WEST);
 
     // Create a task to handle GPIO events
     xTaskCreate(gpio_int_task, "gpio_int_task", 2048, NULL, 10, NULL);
@@ -301,7 +371,27 @@ esp_err_t spi_transmit(void *p, size_t len) {
         .tx_buffer = p,
     };
 
-    return spi_device_transmit(s_spi_device_handle, &t);
+    // Get the payload destination
+    uint32_t slave_id = payload->dst_id;
+
+    // NOTE: Upper level function should handle other types
+    if (slave_id >= CONFIG_ID_CENTER) {
+        ESP_LOGE(TAG, "Failed to transmit payload, invalid destination");
+        return ESP_FAIL;
+    }
+
+    // Get the appropriate device handle
+    spi_device_handle_t device_handle;
+
+    if (slaves[slave_id].initialized) {
+            int device_index = slaves[slave_id].device_index;
+            device_handle = spi_devices[device_index].handle;
+    } else {
+        ESP_LOGE(TAG, "Failed to transmit payload, device not initilized");
+        return ESP_FAIL;
+    }
+
+    return spi_device_transmit(device_handle, &t);
 }
 
 esp_err_t spi_free_rx_buffer(void *p)
