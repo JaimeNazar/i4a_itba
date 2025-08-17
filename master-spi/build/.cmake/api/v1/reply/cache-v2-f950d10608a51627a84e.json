@@ -1711,7 +1711,7 @@
 				}
 			],
 			"type" : "INTERNAL",
-			"value" : "[/home/jasha/.espressif/python_env/idf5.5_py3.13_env/bin/python][found components: Interpreter ][v3.13.5()]"
+			"value" : "[/home/jasha/.espressif/python_env/idf5.5_py3.13_env/bin/python][found components: Interpreter ][v3.13.7()]"
 		},
 		{
 			"name" : "FIND_PACKAGE_MESSAGE_DETAILS_Threads",
@@ -1979,7 +1979,7 @@
 				}
 			],
 			"type" : "INTERNAL",
-			"value" : "Python;3;13;5;32;64;;;abi3;/usr/lib/python3.13;/home/jasha/.espressif/python_env/idf5.5_py3.13_env/lib/python3.13;/home/jasha/.espressif/python_env/idf5.5_py3.13_env/lib/python3.13/site-packages;/home/jasha/.espressif/python_env/idf5.5_py3.13_env/lib/python3.13/site-packages"
+			"value" : "Python;3;13;7;32;64;;;abi3;/usr/lib/python3.13;/home/jasha/.espressif/python_env/idf5.5_py3.13_env/lib/python3.13;/home/jasha/.espressif/python_env/idf5.5_py3.13_env/lib/python3.13/site-packages;/home/jasha/.espressif/python_env/idf5.5_py3.13_env/lib/python3.13/site-packages"
 		},
 		{
 			"name" : "_Python3_INTERPRETER_SIGNATURE",

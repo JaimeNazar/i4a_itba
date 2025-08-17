@@ -99,3 +99,5 @@ It just acts as a master, can freely transmit data to its slave when it wants to
 
 For now, the AP will not support async transmissions, only blocking. 
 The async system was dropped due to the manual CS setup, meaning that the state in which the async transmission start is undefined.
+
+> **Note**: `spi_trans_t` may not be needed any more.
