@@ -134,6 +134,7 @@ void cs_pre_cb(spi_transaction_t *t) {
 // Post-transmission callback - deselect all CS pins
 void cs_post_cb(spi_transaction_t *t) {
     spi_trans_t *trans = (spi_trans_t*)t->user;
+    
     if (trans) {
         // Deselect all slaves
         deselect_all_slaves();
@@ -312,11 +313,12 @@ static void init_gpio_mapping() {
     gpio_to_index[26] = ORIENTATION_NORTH;
 }
 
+static volatile int isr_count = 0;
 // ISR(Interrupt Service Routine) handler
 static void IRAM_ATTR gpio_isr_handler(void* arg) {
 
     int slave_id = (int) arg;
-    
+    isr_count++;
     xQueueSendFromISR(gpio_evt_queue, &slave_id, NULL);
 }
 
@@ -325,67 +327,49 @@ static void gpio_task(void* arg) {
     uint32_t slave_id;
 
     while(1) {
+        ESP_LOGI(TAG, "Waiting for interrupt, total recieved: %d", isr_count);
+
         xQueueReceive(gpio_evt_queue, &slave_id, portMAX_DELAY);
 
         ESP_LOGI(TAG, "Interrupt request from slave %d", slave_id);
 
         // Bounds check
         if (slave_id < 0 || slave_id >= NO_SLAVES) {
-            ESP_LOGW(TAG, "Invalid slave ID: %d", slave_id);
+            ESP_LOGI(TAG, "Invalid slave ID: %d", slave_id);
             continue;
         }
 
         // Proccess de current interrupt
         if (slaves[slave_id].initialized) {
             memset(txdata[slave_id], (uint8_t)slave_id, SPI_MAX_TRN_SZ);     // Fill with test data
-            memset(rxdata[slave_id], 0, SPI_MAX_TRN_SZ);                             // Clear receive buffer
+            memset(rxdata[slave_id], 0, SPI_MAX_TRN_SZ);                     // Clear receive buffer
 
             spi_transaction_t trans = { 0 };
             trans.length = SPI_MAX_TRN_SZ;
             trans.rx_buffer = rxdata[slave_id];
             trans.tx_buffer = txdata[slave_id];
 
-            //esp_err_t ret = spi_device_transmit(SPI_HOST_USED, &t, portMAX_DELAY);
-
             // Get the appropriate device handle
             int device_index = slaves[slave_id].device_index;
             spi_device_handle_t device_handle = spi_devices[device_index].handle;
             
+            ESP_LOGI(TAG, "Got handle, transmiting");
+
             esp_err_t ret = spi_device_transmit(device_handle, &trans);
+
+            if (ret != ESP_OK) {
+                ESP_LOGE(TAG, "Failed transaction");
+                vTaskDelay(pdMS_TO_TICKS(10));
+            }
+        } else {
+            ESP_LOGI(TAG, "Not initialized");
         }
         
         // TODO: Avoid requests pileup
-        // Wait between requests
-        vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }
 
 void app_main() {
-
-    //// SPI setup
-
-    ESP_LOGI(TAG, "Starting Multi-Slave (>3) Interrupt-Based SPI Example");
-    
-    // Initialize SPI bus and transaction system
-    ESP_ERROR_CHECK(init_spi_bus());
-    
-    // Add multiple SPI slaves (more than 3!)
-    // Slaves with same clock speed and mode will share SPI device handles
-    ESP_ERROR_CHECK(add_spi_slave(ORIENTATION_NORTH));
-    ESP_ERROR_CHECK(add_spi_slave(ORIENTATION_SOUTH));
-    ESP_ERROR_CHECK(add_spi_slave(ORIENTATION_EAST));
-    ESP_ERROR_CHECK(add_spi_slave(ORIENTATION_WEST));
-    
-    // Show device assignments
-    ESP_LOGI(TAG, "Device assignments:");
-    for (int i = 0; i < NO_SLAVES; i++) {
-        if (slaves[i].initialized) {
-            ESP_LOGI(TAG, "Slave %d -> SPI Device %d (CS: %d)", 
-                     i, slaves[i].device_index, slaves[i].cs_pin);
-        }
-    }
-        
-    ESP_LOGI(TAG, "Starting async SPI communications with all %d slaves...", NO_SLAVES);
 
     //// Interrupts setup
 
@@ -414,12 +398,35 @@ void app_main() {
     gpio_isr_handler_add(intr_pins[ORIENTATION_EAST], gpio_isr_handler, (void *)ORIENTATION_EAST);
     gpio_isr_handler_add(intr_pins[ORIENTATION_WEST], gpio_isr_handler, (void *)ORIENTATION_WEST);
 
+    //// SPI setup
+
+    ESP_LOGI(TAG, "Starting Multi-Slave (>3) Interrupt-Based SPI Example");
+    
+    // Initialize SPI bus and transaction system
+    ESP_ERROR_CHECK(init_spi_bus());
+    
+    // Add multiple SPI slaves (more than 3!)
+    // Slaves with same clock speed and mode will share SPI device handles
+    ESP_ERROR_CHECK(add_spi_slave(ORIENTATION_NORTH));
+    ESP_ERROR_CHECK(add_spi_slave(ORIENTATION_SOUTH));
+    ESP_ERROR_CHECK(add_spi_slave(ORIENTATION_EAST));
+    ESP_ERROR_CHECK(add_spi_slave(ORIENTATION_WEST));
+    
+    // Show device assignments
+    ESP_LOGI(TAG, "Device assignments:");
+    for (int i = 0; i < NO_SLAVES; i++) {
+        if (slaves[i].initialized) {
+            ESP_LOGI(TAG, "Slave %d -> SPI Device %d (CS: %d)", 
+                     i, slaves[i].device_index, slaves[i].cs_pin);
+        }
+    }
+
     ESP_LOGI(TAG, "GPIO interrupt example initialized");
 
     // Create a task to handle GPIO events
     xTaskCreate(gpio_task, "gpio_task", 2048, NULL, 10, NULL);
 
-    vTaskSuspend(NULL);  // suspends the current task (app_main) and only answer interrupts
+    //vTaskSuspend(NULL);  // suspends the current task (app_main) and only answer interrupts
 
    // ESP_LOGI(TAG, "All transactions completed");
    // cleanup_spi();

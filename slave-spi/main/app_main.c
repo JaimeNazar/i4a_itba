@@ -59,17 +59,15 @@ SemaphoreHandle_t spi_trans_semaphore;
 void spi_slave_pre_trans_cb(spi_slave_transaction_t *trans) {
     // Prepare response data here if needed
     // This example sends back incremented values
-    // for (int i = 0; i < SPI_BUFFER_SIZE; i++) {
-    //     tx_buffer[i] = i + 0x10; // Simple response pattern
-    // }
+    for (int i = 0; i < SPI_BUFFER_SIZE; i++) {
+        tx_buffer[i] = i + 0x10; // Simple response pattern
+    }
 }
 
 // Post-transaction callback - called after transaction completes
 void spi_slave_post_trans_cb(spi_slave_transaction_t *trans) {
     // Signal that transaction is complete
     BaseType_t xHigherPriorityTaskWoken = pdFALSE;
-    
-    ESP_EARLY_LOGI(TAG, "Post-trans callback called");
     
     // Prepare data to send to processing task
     spi_transaction_data_t trans_data;
@@ -148,10 +146,9 @@ void spi_slave_task(void *pvParameters) {
     esp_err_t ret;
     
     while (1) {
-
         // Clear buffers
         memset(rx_buffer, 0, SPI_BUFFER_SIZE);
-        //memset(tx_buffer, 0, SPI_BUFFER_SIZE);
+        // memset(tx_buffer, 0, SPI_BUFFER_SIZE);
         
         // Set up transaction
         memset(&trans, 0, sizeof(trans));
@@ -161,20 +158,12 @@ void spi_slave_task(void *pvParameters) {
         
         // Queue transaction and wait for completion
         ret = spi_slave_queue_trans(SPI_HOST_USED, &trans, portMAX_DELAY);
-
         if (ret != ESP_OK) {
             ESP_LOGE(TAG, "Failed to queue transaction: %s", esp_err_to_name(ret));
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
         }
         
-        // Trigger interrupt, pull the INTR line low to notify AP
-        ESP_LOGI(TAG, "Interrupting master with pin %d", PIN_NUM_INTR);
-
-        gpio_set_level(PIN_NUM_INTR, 0);
-        vTaskDelay(pdMS_TO_TICKS(1));  // Short pulse
-        gpio_set_level(PIN_NUM_INTR, 1);  // Return to idle (high)
-
         // Wait for transaction to complete (signaled by ISR)
         if (xSemaphoreTake(spi_trans_semaphore, portMAX_DELAY) == pdTRUE) {
             // Get transaction result
@@ -230,6 +219,10 @@ void status_task(void *pvParameters) {
     while (1) {
         vTaskDelay(pdMS_TO_TICKS(5000)); // Every 5 seconds
         
+        gpio_set_level(PIN_NUM_INTR, 0);
+        vTaskDelay(pdMS_TO_TICKS(100));  // Short pulse
+        gpio_set_level(PIN_NUM_INTR, 1);  // Return to idle (high)
+
         // Get queue status
         UBaseType_t queue_items = uxQueueMessagesWaiting(spi_data_queue);
         UBaseType_t queue_spaces = uxQueueSpacesAvailable(spi_data_queue);
@@ -254,11 +247,6 @@ void app_main(void) {
         return;
     }
     
-    // Create tasks
-    xTaskCreate(spi_slave_task, "spi_slave_task", 4096, NULL, 6, NULL);
-    xTaskCreate(spi_data_processing_task, "spi_data_proc", 4096, NULL, 5, NULL);
-    xTaskCreate(status_task, "status_task", 2048, NULL, 3, NULL);
-
     // Interrupt pin configuration
     gpio_config_t io_conf = {
         .mode = GPIO_MODE_OUTPUT,
@@ -271,6 +259,10 @@ void app_main(void) {
     gpio_config(&io_conf);
     gpio_set_level(PIN_NUM_INTR, 1);  // Idle high
 
-    ESP_LOGI(TAG, "SPI Slave started successfully...");
-
+    // Create tasks
+    xTaskCreate(spi_slave_task, "spi_slave_task", 4096, NULL, 6, NULL);
+    xTaskCreate(spi_data_processing_task, "spi_data_proc", 4096, NULL, 5, NULL);
+    xTaskCreate(status_task, "status_task", 2048, NULL, 3, NULL);
+    
+    ESP_LOGI(TAG, "SPI Slave started successfully, waiting for master...");
 }
