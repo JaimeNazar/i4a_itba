@@ -20,7 +20,7 @@
 #define PIN_NUM_CLK  18
 #define PIN_NUM_CS   5
 
-#define PIN_NUM_INTR 12
+#define PIN_NUM_INTR 26
 
 // Other SPI configuration constants
 #define SPI_CLOCK_SPEED_HZ  500000ULL  // 1 MHz
@@ -81,9 +81,6 @@ void spi_slave_post_trans_cb(spi_slave_transaction_t *trans) {
         ESP_EARLY_LOGW(TAG, "Queue full, data lost");
     }
     
-    // Give semaphore to signal completion
-    xSemaphoreGiveFromISR(spi_trans_semaphore, &xHigherPriorityTaskWoken);
-    
     if (xHigherPriorityTaskWoken) {
         portYIELD_FROM_ISR();
     }
@@ -140,15 +137,16 @@ esp_err_t spi_slave_init(void) {
     return ESP_OK;
 }
 
+static spi_slave_transaction_t trans;
+
 // Task to handle SPI transactions
 void spi_slave_task(void *pvParameters) {
-    spi_slave_transaction_t trans;
+    //spi_slave_transaction_t trans;
     esp_err_t ret;
     
     while (1) {
         // Clear buffers
         memset(rx_buffer, 0, SPI_BUFFER_SIZE);
-        // memset(tx_buffer, 0, SPI_BUFFER_SIZE);
         
         // Set up transaction
         memset(&trans, 0, sizeof(trans));
@@ -164,20 +162,25 @@ void spi_slave_task(void *pvParameters) {
             continue;
         }
         
-        // Wait for transaction to complete (signaled by ISR)
-        if (xSemaphoreTake(spi_trans_semaphore, portMAX_DELAY) == pdTRUE) {
-            // Get transaction result
-            spi_slave_transaction_t *rtrans;
-            ret = spi_slave_get_trans_result(SPI_HOST_USED, &rtrans, portMAX_DELAY);
-            if (ret == ESP_OK) {
-                size_t received_bytes = rtrans->trans_len / 8;
-                ESP_LOGI(TAG, "Transaction completed, received %d bytes", received_bytes);
-                
-                // Log received data
-                ESP_LOG_BUFFER_HEX(TAG, rx_buffer, received_bytes);
-            } else {
-                ESP_LOGE(TAG, "Failed to get transaction result: %s", esp_err_to_name(ret));
-            }
+        ESP_LOGI(TAG, "Transaction queued");
+
+        gpio_set_level(PIN_NUM_INTR, 0);
+        vTaskDelay(pdMS_TO_TICKS(10));  // Short pulse
+        gpio_set_level(PIN_NUM_INTR, 1);  // Return to idle (high)
+
+        ESP_LOGI(TAG, "Interrupting master");
+        
+        // Get transaction result
+        spi_slave_transaction_t *rtrans;
+        ret = spi_slave_get_trans_result(SPI_HOST_USED, &rtrans, 1000);
+        if (ret == ESP_OK) {
+            size_t received_bytes = rtrans->trans_len / 8;
+            ESP_LOGI(TAG, "Transaction completed, received %d bytes", received_bytes);
+            
+            // Log received data
+            ESP_LOG_BUFFER_HEX(TAG, rx_buffer, received_bytes);
+        } else {
+            ESP_LOGE(TAG, "Failed to get transaction result: %s", esp_err_to_name(ret));
         }
         
         // Small delay before next transaction
@@ -212,31 +215,6 @@ void spi_data_processing_task(void *pvParameters) {
     }
 }
 
-// Status monitoring task
-void status_task(void *pvParameters) {
-    uint32_t transaction_count = 0;
-    
-    while (1) {
-        vTaskDelay(pdMS_TO_TICKS(5000)); // Every 5 seconds
-        
-        gpio_set_level(PIN_NUM_INTR, 0);
-        vTaskDelay(pdMS_TO_TICKS(100));  // Short pulse
-        gpio_set_level(PIN_NUM_INTR, 1);  // Return to idle (high)
-
-        // Get queue status
-        UBaseType_t queue_items = uxQueueMessagesWaiting(spi_data_queue);
-        UBaseType_t queue_spaces = uxQueueSpacesAvailable(spi_data_queue);
-        
-        ESP_LOGI(TAG, "Status - Transactions: %lu, Queue: %d/%d items", 
-                 transaction_count++, queue_items, queue_items + queue_spaces);
-        
-        // Check for queue overflow
-        if (queue_spaces == 0) {
-            ESP_LOGW(TAG, "Warning: SPI data queue is full!");
-        }
-    }
-}
-
 void app_main(void) {
     ESP_LOGI(TAG, "Starting SPI Slave with interrupt-based communication");
     
@@ -260,9 +238,6 @@ void app_main(void) {
     gpio_set_level(PIN_NUM_INTR, 1);  // Idle high
 
     // Create tasks
-    xTaskCreate(spi_slave_task, "spi_slave_task", 4096, NULL, 6, NULL);
     xTaskCreate(spi_data_processing_task, "spi_data_proc", 4096, NULL, 5, NULL);
-    xTaskCreate(status_task, "status_task", 2048, NULL, 3, NULL);
-    
-    ESP_LOGI(TAG, "SPI Slave started successfully, waiting for master...");
+    xTaskCreate(spi_slave_task, "spi_slave_task", 4096, NULL, 6, NULL);
 }
