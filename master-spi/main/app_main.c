@@ -59,6 +59,7 @@ static const int intr_pins[] = {26, 12, 27, 14};
 #define MAX_GPIO_PIN 27
 #define NO_INTR -1
 
+
 // Transaction completion callback function type
 typedef void (*spi_completion_cb_t)(int slave_index, esp_err_t result, uint8_t *rx_buffer);
 
@@ -72,7 +73,11 @@ typedef struct {
     void                *user_data;
     spi_transaction_t   spi_trans;
     bool                in_use;
-} spi_async_trans_t;
+} spi_trans_t;
+
+static spi_trans_t transaction_pool[TRANSACTION_POOL_SIZE];
+static QueueHandle_t free_trans_queue;
+static SemaphoreHandle_t spi_mutex;
 
 // SPI slave configuration
 typedef struct {
@@ -92,9 +97,8 @@ typedef struct {
 // Global variables
 static spi_slave_config_t   slaves[NO_SLAVES];
 static spi_device_t         spi_devices[MAX_SPI_DEVICES];
-static spi_async_trans_t    transaction_pool[TRANSACTION_POOL_SIZE];
+static spi_trans_t           current_transaction;
 static QueueHandle_t        free_trans_queue;
-static SemaphoreHandle_t    spi_mutex;
 static TaskHandle_t         spi_task_handle;
 static QueueHandle_t        completion_queue;
 static QueueHandle_t         gpio_evt_queue; // Queue for ISR -> task communication
@@ -115,7 +119,6 @@ typedef struct {
 #define deselect_slave(slave_index)   gpio_set_level(slaves[slave_index].cs_pin, 1)
 
 // == SPI untils ==
-
 void deselect_all_slaves() {
     for (int i = 0; i < NO_SLAVES; i++) {
         if (slaves[i].initialized) {
@@ -126,98 +129,44 @@ void deselect_all_slaves() {
 
 // Pre-transmission callback - select the correct CS
 void cs_pre_cb(spi_transaction_t *t) {
-    spi_async_trans_t *async_trans = (spi_async_trans_t*)t->user;
-    if (async_trans) {
+    spi_trans_t *trans = (spi_trans_t*)t->user;
+    
+    if (trans) {
         deselect_all_slaves();                  // Set all CS pins high first (deselect all)
-        select_slave(async_trans->slave_index);    // Then select the target slave
+        select_slave(trans->slave_index);    // Then select the target slave
     }
 }
 
 // Post-transmission callback - deselect all CS pins
 void cs_post_cb(spi_transaction_t *t) {
-    spi_async_trans_t *async_trans = (spi_async_trans_t*)t->user;
-    if (async_trans) {
+    spi_trans_t *trans = (spi_trans_t*)t->user;
+    if (trans) {
         // Deselect all slaves
         deselect_all_slaves();
         
         // Decrement pending transaction counter
         if (xSemaphoreTake(spi_mutex, portMAX_DELAY)) {
-            slaves[async_trans->slave_index].pending_transactions--;
+            slaves[trans->slave_index].pending_transactions--;
             xSemaphoreGive(spi_mutex);
         }
         
         // Send completion notification
-        if (async_trans->completion_cb) {
+        if (trans->completion_cb) {
             // Get free rx buffer from pool
             completion_notification_t notification = {
-                .slave_index = async_trans->slave_index,
+                .slave_index = trans->slave_index,
                 .result      = ESP_OK,
-                .callback    = async_trans->completion_cb,
-                .rx_buffer   = async_trans->spi_trans.rx_buffer
+                .callback    = trans->completion_cb,
+                .rx_buffer   = trans->spi_trans.rx_buffer
             };
-            //ESP_LOGI(TAG, "%s", async_trans->spi_trans.rx_buffer);
+            //ESP_LOGI(TAG, "%s", trans->spi_trans.rx_buffer);
             xQueueSend(completion_queue, &notification, 0);
         }
         
         // Return transaction to pool
-        async_trans->in_use = false;
-        xQueueSend(free_trans_queue, &async_trans, 0);
-    }
-}
-
-// Task to handle completion callbacks
-void spi_completion_task(void *pvParameters) {
-    completion_notification_t notification;
-    
-    while (1) {
-        if (xQueueReceive(completion_queue, &notification, portMAX_DELAY)) {
-            if (notification.callback) {
-                notification.callback(notification.slave_index, notification.result, notification.rx_buffer);
-            }
-
-        }
-    }
-}
-
-// Initialize transaction pool and queues
-esp_err_t init_transaction_system() {
-    // Initialize transaction pool
-    for (int i = 0; i < TRANSACTION_POOL_SIZE; i++) {
-        transaction_pool[i].in_use = false;
-    }
-    
-    // Create free transaction queue
-    free_trans_queue = xQueueCreate(TRANSACTION_POOL_SIZE, sizeof(spi_async_trans_t*));
-    if (!free_trans_queue) {
-        ESP_LOGE(TAG, "Failed to create free transaction queue");
-        return ESP_ERR_NO_MEM;
-    }
-    
-    // Fill the queue with available transactions
-    for (int i = 0; i < TRANSACTION_POOL_SIZE; i++) {
-        spi_async_trans_t *trans = &transaction_pool[i];
+        trans->in_use = false;
         xQueueSend(free_trans_queue, &trans, 0);
     }
-    
-    // Create completion queue
-    completion_queue = xQueueCreate(TRANSACTION_POOL_SIZE, sizeof(completion_notification_t));
-    if (!completion_queue) {
-        ESP_LOGE(TAG, "Failed to create completion queue");
-        return ESP_ERR_NO_MEM;
-    }
-    
-    // Create mutex
-    spi_mutex = xSemaphoreCreateMutex();
-    if (!spi_mutex) {
-        ESP_LOGE(TAG, "Failed to create SPI mutex");
-        return ESP_ERR_NO_MEM;
-    }
-    
-    // Create completion task
-    xTaskCreate(spi_completion_task, "spi_completion", 4096, NULL, 5, &spi_task_handle);
-    
-    ESP_LOGI(TAG, "Transaction system initialized");
-    return ESP_OK;
 }
 
 // Create an SPI device handle with matching parameters
@@ -259,6 +208,61 @@ int create_spi_device(int slave_index) {
             ESP_LOGI(TAG, "Created SPI device %d ", device_index);
     }
     return device_index;
+}
+
+// Task to handle completion callbacks
+void spi_completion_task(void *pvParameters) {
+    completion_notification_t notification;
+    
+    while (1) {
+        if (xQueueReceive(completion_queue, &notification, portMAX_DELAY)) {
+            if (notification.callback) {
+                notification.callback(notification.slave_index, notification.result, notification.rx_buffer);
+            }
+
+        }
+    }
+}
+
+// Initialize transaction pool and queues
+esp_err_t init_transaction_system() {
+    // Initialize transaction pool
+    for (int i = 0; i < TRANSACTION_POOL_SIZE; i++) {
+        transaction_pool[i].in_use = false;
+    }
+    
+    // Create free transaction queue
+    free_trans_queue = xQueueCreate(TRANSACTION_POOL_SIZE, sizeof(spi_trans_t*));
+    if (!free_trans_queue) {
+        ESP_LOGE(TAG, "Failed to create free transaction queue");
+        return ESP_ERR_NO_MEM;
+    }
+    
+    // Fill the queue with available transactions
+    for (int i = 0; i < TRANSACTION_POOL_SIZE; i++) {
+        spi_trans_t *trans = &transaction_pool[i];
+        xQueueSend(free_trans_queue, &trans, 0);
+    }
+    
+    // Create completion queue
+    completion_queue = xQueueCreate(TRANSACTION_POOL_SIZE, sizeof(completion_notification_t));
+    if (!completion_queue) {
+        ESP_LOGE(TAG, "Failed to create completion queue");
+        return ESP_ERR_NO_MEM;
+    }
+    
+    // Create mutex
+    spi_mutex = xSemaphoreCreateMutex();
+    if (!spi_mutex) {
+        ESP_LOGE(TAG, "Failed to create SPI mutex");
+        return ESP_ERR_NO_MEM;
+    }
+    
+    // Create completion task
+    xTaskCreate(spi_completion_task, "spi_completion", 4096, NULL, 5, &spi_task_handle);
+    
+    ESP_LOGI(TAG, "Transaction system initialized");
+    return ESP_OK;
 }
 
 // Example data
@@ -347,108 +351,6 @@ esp_err_t add_spi_slave(int slave_index) {
     return ESP_OK;
 }
 
-// Generic async transaction function
-esp_err_t spi_async_transaction(int slave_index, 
-                               uint8_t *tx_buffer, uint8_t *rx_buffer, size_t len,
-                               spi_completion_cb_t completion_cb, void *user_data) {
-    
-    if (slave_index >= NO_SLAVES || !slaves[slave_index].initialized) {
-        ESP_LOGE(TAG, "Invalid or uninitialized slave index %d", slave_index);
-        return ESP_ERR_INVALID_ARG;
-    }
-    
-    // Get free transaction from pool
-    spi_async_trans_t *async_trans;
-    if (xQueueReceive(free_trans_queue, &async_trans, pdMS_TO_TICKS(100)) != pdTRUE) {
-        ESP_LOGE(TAG, "No free transactions available");
-        return ESP_ERR_NO_MEM;
-    }
-    
-    // Configure async transaction
-    async_trans->slave_index   = slave_index;
-    async_trans->tx_data       = tx_buffer;
-    async_trans->rx_data       = rx_buffer;
-    async_trans->length        = len;
-    async_trans->completion_cb = completion_cb;
-    async_trans->user_data     = user_data;
-    async_trans->in_use        = true;
-
-    // Configure SPI transaction
-    memset(&async_trans->spi_trans, 0, sizeof(spi_transaction_t));
-    async_trans->spi_trans.length    = len * 8;
-    async_trans->spi_trans.user      = async_trans;
-    async_trans->spi_trans.tx_buffer = tx_buffer;
-    async_trans->spi_trans.rx_buffer = rx_buffer;
-
-    // Increment pending transaction counter
-    if (xSemaphoreTake(spi_mutex, pdMS_TO_TICKS(100))) {
-        slaves[slave_index].pending_transactions++;
-        xSemaphoreGive(spi_mutex);
-    }
-    
-    // Get the appropriate device handle
-    int device_index = slaves[slave_index].device_index;
-    spi_device_handle_t device_handle = spi_devices[device_index].handle;
-    
-    // Queue the transaction
-    esp_err_t ret = spi_device_queue_trans(device_handle, &async_trans->spi_trans, portMAX_DELAY);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to queue SPI transaction for slave %d", slave_index);
-        
-        // Cleanup on failure
-        if (xSemaphoreTake(spi_mutex, pdMS_TO_TICKS(100))) {
-            slaves[slave_index].pending_transactions--;
-            xSemaphoreGive(spi_mutex);
-        }
-        async_trans->in_use = false;
-        xQueueSend(free_trans_queue, &async_trans, 0);
-        return ret;
-    }
-    
-    ESP_LOGI(TAG, "Queued async transaction for slave %d (device %d)", slave_index, device_index);
-    return ESP_OK;
-}
-
-// Get number of pending transactions for a slave
-int spi_get_pending_transactions(int slave_index) {
-    if (slave_index < 0 || slave_index >= NO_SLAVES) {
-        ESP_LOGE(TAG, "Invalid slave index %d", slave_index);
-        return -1;
-    }
-    if (!slaves[slave_index].initialized) {
-        ESP_LOGE(TAG, "Slave %d not initialized", slave_index);
-        return -1;
-    }
-    int pending = 0;
-    if (xSemaphoreTake(spi_mutex, pdMS_TO_TICKS(100))) {
-        pending = slaves[slave_index].pending_transactions;
-        xSemaphoreGive(spi_mutex);
-    }
-    return pending;
-}
-
-// Wait for all transactions to complete for a specific slave
-esp_err_t spi_wait_slave_idle(int slave_index, TickType_t timeout) {
-    if (slave_index < 0 || slave_index >= NO_SLAVES) {
-        ESP_LOGE(TAG, "Invalid slave index %d", slave_index);
-        return ESP_ERR_INVALID_ARG;
-    }
-    if (!slaves[slave_index].initialized) {
-        ESP_LOGE(TAG, "Slave %d not initialized", slave_index);
-        return ESP_ERR_INVALID_ARG;
-    }
-    
-    TickType_t start_time = xTaskGetTickCount();    
-    while ((xTaskGetTickCount() - start_time) < timeout) {
-        if (spi_get_pending_transactions(slave_index) == 0) {
-            return ESP_OK;
-        }
-        vTaskDelay(pdMS_TO_TICKS(1));
-    }
-    
-    return ESP_ERR_TIMEOUT;
-}
-
 // Example completion callbacks
 void completion_cb(int slave_id, esp_err_t result, uint8_t *rx_buffer) {
     if (result == ESP_OK) {
@@ -470,12 +372,6 @@ void completion_cb(int slave_id, esp_err_t result, uint8_t *rx_buffer) {
 
 // Cleanup function to free resources
 void cleanup_spi() {
-    // Wait for all pending transactions to complete
-    for (int i = 0; i < NO_SLAVES; i++) {
-        if (slaves[i].initialized) {
-            spi_wait_slave_idle(i, pdMS_TO_TICKS(5000));
-        }
-    }
     
     // Remove all SPI devices
     for (int i = 0; i < MAX_SPI_DEVICES; i++) {
@@ -494,14 +390,73 @@ void cleanup_spi() {
     if (free_trans_queue) {
         vQueueDelete(free_trans_queue);
     }
-    if (completion_queue) {
-        vQueueDelete(completion_queue);
-    }
     if (spi_mutex) {
         vSemaphoreDelete(spi_mutex);
     }
     
     ESP_LOGI(TAG, "SPI system cleaned up");
+}
+
+// Generic async transaction function
+esp_err_t spi_transaction(int slave_index, 
+                               uint8_t *tx_buffer, uint8_t *rx_buffer, size_t len,
+                               spi_completion_cb_t completion_cb, void *user_data) {
+    
+    if (slave_index >= NO_SLAVES || !slaves[slave_index].initialized) {
+        ESP_LOGE(TAG, "Invalid or uninitialized slave index %d", slave_index);
+        return ESP_ERR_INVALID_ARG;
+    }
+    
+    // Get free transaction from pool
+    spi_trans_t *trans;
+    if (xQueueReceive(free_trans_queue, &trans, pdMS_TO_TICKS(100)) != pdTRUE) {
+        ESP_LOGE(TAG, "No free transactions available");
+        return ESP_ERR_NO_MEM;
+    }
+    
+    // Configure async transaction
+    trans->slave_index   = slave_index;
+    trans->tx_data       = tx_buffer;
+    trans->rx_data       = rx_buffer;
+    trans->length        = len;
+    trans->completion_cb = completion_cb;
+    trans->user_data     = user_data;
+    trans->in_use        = true;
+
+    // Configure SPI transaction
+    memset(&trans->spi_trans, 0, sizeof(spi_transaction_t));
+    trans->spi_trans.length    = len * 8;
+    trans->spi_trans.user      = trans;
+    trans->spi_trans.tx_buffer = tx_buffer;
+    trans->spi_trans.rx_buffer = rx_buffer;
+
+    // Increment pending transaction counter
+    if (xSemaphoreTake(spi_mutex, pdMS_TO_TICKS(100))) {
+        slaves[slave_index].pending_transactions++;
+        xSemaphoreGive(spi_mutex);
+    }
+    
+    // Get the appropriate device handle
+    int device_index = slaves[slave_index].device_index;
+    spi_device_handle_t device_handle = spi_devices[device_index].handle;
+    
+    // Queue the transaction
+    esp_err_t ret = spi_device_transmit(device_handle, &trans->spi_trans);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to queue SPI transaction for slave %d", slave_index);
+        
+        // Cleanup on failure
+        if (xSemaphoreTake(spi_mutex, pdMS_TO_TICKS(100))) {
+            slaves[slave_index].pending_transactions--;
+            xSemaphoreGive(spi_mutex);
+        }
+        trans->in_use = false;
+        xQueueSend(free_trans_queue, &trans, 0);
+        return ret;
+    }
+    
+    ESP_LOGI(TAG, "Queued async transaction for slave %d (device %d)", slave_index, device_index);
+    return ESP_OK;
 }
 
 // == Interrupts untils ==
@@ -513,25 +468,38 @@ static void init_gpio_mapping() {
     gpio_to_index[26] = ORIENTATION_NORTH;
 }
 
+static volatile int isr_count = 0;
 // ISR(Interrupt Service Routine) handler
 static void IRAM_ATTR gpio_isr_handler(void* arg) {
 
     int slave_id = (int) arg;
-    
+
+    BaseType_t xHigherPriorityTaskWoken = pdFALSE;
+
+    isr_count++;
     xQueueSendFromISR(gpio_evt_queue, &slave_id, NULL);
+
+    // Yield if a higher-priority task was woken
+    if (xHigherPriorityTaskWoken) {
+        portYIELD_FROM_ISR();
+        // or on some FreeRTOS versions: portYIELD_FROM_ISR(xHigherPriorityTaskWoken);
+    }
 }
 
 // Task to handle interrupt
 static void gpio_task(void* arg) {
     uint32_t slave_id;
 
-    while(xQueueReceive(gpio_evt_queue, &slave_id, portMAX_DELAY)) {
+    while(1) {
+        ESP_LOGI(TAG, "Waiting for interrupt, total recieved: %d", isr_count);
+
+        xQueueReceive(gpio_evt_queue, &slave_id, portMAX_DELAY);
 
         ESP_LOGI(TAG, "Interrupt request from slave %d", slave_id);
 
         // Bounds check
         if (slave_id < 0 || slave_id >= NO_SLAVES) {
-            ESP_LOGW(TAG, "Invalid slave ID: %d", slave_id);
+            ESP_LOGI(TAG, "Invalid slave ID: %d", slave_id);
             continue;
         }
 
@@ -539,45 +507,20 @@ static void gpio_task(void* arg) {
         if (slaves[slave_id].initialized) {
             memset(txdata[slave_id], (uint8_t)slave_id, SPI_MAX_TRN_SZ);     // Fill with test data
             memset(rxdata[slave_id], 0, SPI_MAX_TRN_SZ);                             // Clear receive buffer
-            ESP_ERROR_CHECK(spi_async_transaction(slave_id, 
+            ESP_ERROR_CHECK(spi_transaction(slave_id, 
                                                 txdata[slave_id], rxdata[slave_id], SPI_MAX_TRN_SZ, 
                                                 completion_cb, NULL));
                                                     
             ESP_LOGI(TAG, "Transaction started for slave %d", slave_id);
+        } else {
+            ESP_LOGI(TAG, "Not initialized");
         }
         
         // TODO: Avoid requests pileup
-        // Wait between requests
-        vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }
 
 void app_main() {
-
-    //// SPI setup
-
-    ESP_LOGI(TAG, "Starting Multi-Slave (>3) Interrupt-Based SPI Example");
-    
-    // Initialize SPI bus and transaction system
-    ESP_ERROR_CHECK(init_spi_bus());
-    
-    // Add multiple SPI slaves (more than 3!)
-    // Slaves with same clock speed and mode will share SPI device handles
-    ESP_ERROR_CHECK(add_spi_slave(ORIENTATION_NORTH));
-    ESP_ERROR_CHECK(add_spi_slave(ORIENTATION_SOUTH));
-    ESP_ERROR_CHECK(add_spi_slave(ORIENTATION_EAST));
-    ESP_ERROR_CHECK(add_spi_slave(ORIENTATION_WEST));
-    
-    // Show device assignments
-    ESP_LOGI(TAG, "Device assignments:");
-    for (int i = 0; i < NO_SLAVES; i++) {
-        if (slaves[i].initialized) {
-            ESP_LOGI(TAG, "Slave %d -> SPI Device %d (CS: %d)", 
-                     i, slaves[i].device_index, slaves[i].cs_pin);
-        }
-    }
-        
-    ESP_LOGI(TAG, "Starting async SPI communications with all %d slaves...", NO_SLAVES);
 
     //// Interrupts setup
 
@@ -606,13 +549,36 @@ void app_main() {
     gpio_isr_handler_add(intr_pins[ORIENTATION_EAST], gpio_isr_handler, (void *)ORIENTATION_EAST);
     gpio_isr_handler_add(intr_pins[ORIENTATION_WEST], gpio_isr_handler, (void *)ORIENTATION_WEST);
 
+    //// SPI setup
+
+    ESP_LOGI(TAG, "Starting Multi-Slave (>3) Interrupt-Based SPI Example");
+
+    // Initialize SPI bus and transaction system
+    ESP_ERROR_CHECK(init_spi_bus());
+    
+    // Add multiple SPI slaves (more than 3!)
+    // Slaves with same clock speed and mode will share SPI device handles
+    ESP_ERROR_CHECK(add_spi_slave(ORIENTATION_NORTH));
+    ESP_ERROR_CHECK(add_spi_slave(ORIENTATION_SOUTH));
+    ESP_ERROR_CHECK(add_spi_slave(ORIENTATION_EAST));
+    ESP_ERROR_CHECK(add_spi_slave(ORIENTATION_WEST));
+    
+    // Show device assignments
+    ESP_LOGI(TAG, "Device assignments:");
+    for (int i = 0; i < NO_SLAVES; i++) {
+        if (slaves[i].initialized) {
+            ESP_LOGI(TAG, "Slave %d -> SPI Device %d (CS: %d)", 
+                     i, slaves[i].device_index, slaves[i].cs_pin);
+        }
+    }
+
     ESP_LOGI(TAG, "GPIO interrupt example initialized");
 
     // Create a task to handle GPIO events
     xTaskCreate(gpio_task, "gpio_task", 2048, NULL, 10, NULL);
 
-    vTaskSuspend(NULL);  // suspends the current task (app_main) and only answer interrupts
+    //vTaskSuspend(NULL);  // suspends the current task (app_main) and only answer interrupts
 
    // ESP_LOGI(TAG, "All transactions completed");
-   // cleanup_spi();
+    //cleanup_spi();
 }
