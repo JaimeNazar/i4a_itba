@@ -18,9 +18,9 @@
 #define PIN_NUM_MISO 19
 #define PIN_NUM_MOSI 23
 #define PIN_NUM_CLK  18
-#define PIN_NUM_CS   5
+#define PIN_NUM_CS   17
 
-#define PIN_NUM_INTR 26
+#define PIN_NUM_INTR 27
 
 // Other SPI configuration constants
 #define SPI_CLOCK_SPEED_HZ  500000ULL  // 1 MHz
@@ -137,11 +137,9 @@ esp_err_t spi_slave_init(void) {
     return ESP_OK;
 }
 
-static spi_slave_transaction_t trans;
-
 // Task to handle SPI transactions
 void spi_slave_task(void *pvParameters) {
-    //spi_slave_transaction_t trans;
+    spi_slave_transaction_t trans;
     esp_err_t ret;
     
     while (1) {
@@ -161,15 +159,11 @@ void spi_slave_task(void *pvParameters) {
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
         }
-        
-        ESP_LOGI(TAG, "Transaction queued");
-
+    
         gpio_set_level(PIN_NUM_INTR, 0);
         vTaskDelay(pdMS_TO_TICKS(10));  // Short pulse
         gpio_set_level(PIN_NUM_INTR, 1);  // Return to idle (high)
 
-        ESP_LOGI(TAG, "Interrupting master");
-        
         // Get transaction result
         spi_slave_transaction_t *rtrans;
         ret = spi_slave_get_trans_result(SPI_HOST_USED, &rtrans, 1000);
@@ -184,7 +178,7 @@ void spi_slave_task(void *pvParameters) {
         }
         
         // Small delay before next transaction
-        vTaskDelay(pdMS_TO_TICKS(10));
+        vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }
 
