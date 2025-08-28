@@ -74,7 +74,7 @@ static esp_err_t spi_int_init() {
     return ESP_OK;
 }
 
-esp_err_t spi_init(QueueHandle_t **rx_queue) {
+esp_err_t spi_station_init(QueueHandle_t **rx_queue) {
 
     ESP_LOGD(TAG, "Setting up SPI bus");
 
@@ -128,7 +128,7 @@ esp_err_t spi_init(QueueHandle_t **rx_queue) {
 /*
  * Triggers INTR and waits for master response before transmiting
 */
-esp_err_t spi_transmit(void *p, size_t len) {
+esp_err_t spi_station_transmit(void *p, size_t len) {
     ring_link_payload_t* payload = (ring_link_payload_t*)p;
 
     ESP_LOGD(TAG, "Pre-transmit payload - Type: 0x%02x, ID: %d, TTL: %d", 
@@ -143,8 +143,6 @@ esp_err_t spi_transmit(void *p, size_t len) {
     // Enqueue and wait for master
     ESP_ERROR_CHECK(spi_slave_queue_trans(SPI_HOST_USED, &t, portMAX_DELAY));
 
-    // NOTE: Another way is to keep the pin low until the master engages
-
     // Interrupt master
     gpio_set_level(SPI_GPIO_INTR, 0);
     vTaskDelay(pdMS_TO_TICKS(1));       // Short pulse
@@ -155,7 +153,7 @@ esp_err_t spi_transmit(void *p, size_t len) {
 
 // TODO: Change to TX queue and process end of comms with master
 
-esp_err_t spi_free_rx_buffer(void *p)
+esp_err_t spi_station_free_rx_buffer(void *p)
 {
     xQueueSend(free_buf_queue, &p, 0);
     return ESP_OK;
