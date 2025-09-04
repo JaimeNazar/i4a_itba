@@ -41,7 +41,7 @@ static const int intr_pins[] = {26, 12, 27, 14};
 #define ESP_INTR_FLAG_DEFAULT 0
 
 // Other SPI configuration constants
-#define SPI_CLOCK_SPEED_HZ  500000ULL  // 500 kHz
+#define SPI_CLOCK_SPEED_HZ  12000000ULL  // 12 MHz
 #define SPI_DUTY_CYCLE      128         // 50% duty cycle
 #define SPI_MODE            0           // SPI mode 0
 #define SPI_CMD_BITS        0
