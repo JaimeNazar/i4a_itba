@@ -18,9 +18,9 @@
 #define PIN_NUM_MISO 19
 #define PIN_NUM_MOSI 23
 #define PIN_NUM_CLK  18
-#define PIN_NUM_CS   17
+#define PIN_NUM_CS   5
 
-#define PIN_NUM_INTR 27
+#define PIN_NUM_INTR 14
 
 // Other SPI configuration constants
 #define SPI_CLOCK_SPEED_HZ  12000000ULL  // 12 MHz
