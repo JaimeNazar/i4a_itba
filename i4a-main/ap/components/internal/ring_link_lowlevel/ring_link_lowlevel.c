@@ -1,5 +1,6 @@
 #include "ring_link_lowlevel.h"
 
+#include "spi.h"
 static const char* TAG = "==> ring_link_lowlevel";
 
 static SemaphoreHandle_t s_tx_semaphore_handle = NULL;

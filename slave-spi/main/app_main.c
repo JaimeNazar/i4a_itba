@@ -23,7 +23,7 @@
 #define PIN_NUM_INTR 27
 
 // Other SPI configuration constants
-#define SPI_CLOCK_SPEED_HZ  500000ULL  // 1 MHz
+#define SPI_CLOCK_SPEED_HZ  12000000ULL  // 12 MHz
 #define SPI_DUTY_CYCLE      128         // 50% duty cycle
 #define SPI_MODE            0           // SPI mode 0
 #define SPI_CMD_BITS        0

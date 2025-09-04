@@ -100,9 +100,14 @@ It just acts as a master, can freely transmit data to its slave when it wants to
 For now, the AP will not support async transmissions, only blocking. 
 The async system was dropped due to the manual CS setup, meaning that the state in which the async transmission start is undefined.
 
+The codebase is currently divided in two main areas, the AP code and the station code. Although they both share a large amount of code, it's easier to manage.
+
 ## Max speed
 
 The mas clock speed was 12MHz with no payload corruption, with 13MHz some payloads start to corrupt. 
 Therefore, the current max speed is around 12 Mbps.
 
+## Differences between AP and station
+
+SPI files.
 

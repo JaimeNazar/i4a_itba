@@ -1,7 +1,7 @@
 {
     "version":            "1.2",
     "project_name":       "slave-spi",
-    "project_version":    "c5ac1da-dirty",
+    "project_version":    "5682550-dirty",
     "project_path":       "/home/jasha/work_repos/i4a_itba/slave-spi",
     "idf_path":           "/home/jasha/esp/v5.5/esp-idf",
     "build_dir":          "/home/jasha/work_repos/i4a_itba/slave-spi/build",

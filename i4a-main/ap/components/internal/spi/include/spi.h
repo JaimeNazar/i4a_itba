@@ -9,24 +9,39 @@
 #include "driver/spi_master.h"
 #include "driver/spi_slave.h"
 
+// For orientation ids
+#include "config.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
+// TODO: Tune the constanst for best performance
+// Other SPI configuration constants; from multiple slaves example
+#define SPI_CLOCK_SPEED_HZ  500000ULL  // 500 kHz
+#define SPI_DUTY_CYCLE      128         // 50% duty cycle
+#define SPI_MODE            0           // SPI mode 0
+#define SPI_CMD_BITS        0
+#define SPI_ADDRESS_BITS    0
+#define SPI_DUMMY_BITS      0
+#define SPI_QUEUE_SIZE      10
+#define SPI_ENAPOSTRANS     10
+#define SPI_MAX_TRN_SZ      64         // Maximum transfer size in bytes
+
 #define SPI_BUFFER_SIZE CONFIG_SPI_BUFFER_SIZE
 #define SPI_QUEUE_SIZE 40
 
-#define SPI_SENDER_GPIO_MOSI 23
-#define SPI_SENDER_GPIO_SCLK 18
-#define SPI_SENDER_GPIO_CS 5
+#define SPI_GPIO_MOSI 23
+#define SPI_GPIO_MISO 19
+#define SPI_GPIO_SCLK 18
 
-#define SPI_RECEIVER_GPIO_MOSI 13
-#define SPI_RECEIVER_GPIO_SCLK 14
-#define SPI_RECEIVER_GPIO_CS 15
+#define SPI_HOST_USED VSPI_HOST
 
-#define SPI_SENDER_HOST VSPI_HOST
-#define SPI_RECEIVER_HOST HSPI_HOST
+#define SPI_NO_SLAVES   4
+#define SPI_MAX_DEVICES 3  // ESP-IDF limitation
+#define TRANSACTION_POOL_SIZE   20
+
+#define ESP_INTR_FLAG_DEFAULT 0
 
 #if CONFIG_SPI_FREQ_8M
 #define SPI_FREQ SPI_MASTER_FREQ_8M
@@ -53,7 +68,6 @@ extern "C" {
 esp_err_t spi_init(QueueHandle_t **rx_queue);
 esp_err_t spi_transmit(void *p, size_t len);
 esp_err_t spi_free_rx_buffer(void *p);
-
 
 #ifdef __cplusplus
 }
