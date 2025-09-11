@@ -2,7 +2,7 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 
-#include "ring_link_payload.h"
+#include "link_payload.h"
 
 
 static spi_device_handle_t s_spi_device_handle = {0};
@@ -10,7 +10,7 @@ static const char* TAG = "==> SPI_STATION";
 
 #define NUM_BUFFERS  8
 
-static ring_link_payload_t buffer_pool[NUM_BUFFERS];        // Buffers preasignados
+static link_payload_t buffer_pool[NUM_BUFFERS];        // Buffers preasignados
 static QueueHandle_t free_buf_queue = NULL;       // Buffers libres
 static QueueHandle_t spi_rx_queue = NULL;         // Mensajes recibidos
 
@@ -18,7 +18,7 @@ static QueueHandle_t spi_rx_queue = NULL;         // Mensajes recibidos
  * Wait for a free buffer and poll the master for new data
 */
 static void spi_polling_task(void *pvParameters) {
-    ring_link_payload_t *payload;
+    link_payload_t *payload;
 
     while (1) {
         // Esperar un buffer libre del pool
@@ -39,7 +39,7 @@ static void spi_polling_task(void *pvParameters) {
 }
 
 void IRAM_ATTR spi_post_trans_cb(spi_slave_transaction_t *trans) {
-    ring_link_payload_t *payload = (ring_link_payload_t *) trans->rx_buffer;
+    link_payload_t *payload = (link_payload_t *) trans->rx_buffer;
 
     BaseType_t xHigherPriorityTaskWoken = pdFALSE;
 
@@ -102,8 +102,8 @@ esp_err_t spi_init(QueueHandle_t **rx_queue) {
     ESP_ERROR_CHECK(spi_slave_initialize(SPI_HOST_USED, &buscfg, &slvcfg, SPI_DMA_CH_AUTO));
 
     // Initialize RX queues
-    free_buf_queue = xQueueCreate(NUM_BUFFERS, sizeof(ring_link_payload_t *));
-    spi_rx_queue = xQueueCreate(NUM_BUFFERS, sizeof(ring_link_payload_t *));
+    free_buf_queue = xQueueCreate(NUM_BUFFERS, sizeof(link_payload_t *));
+    spi_rx_queue = xQueueCreate(NUM_BUFFERS, sizeof(link_payload_t *));
 
     if (free_buf_queue == NULL || spi_rx_queue == NULL) {
         ESP_LOGE(TAG, "Failed to create queue");
@@ -113,7 +113,7 @@ esp_err_t spi_init(QueueHandle_t **rx_queue) {
 
     // Initialize RX buffers
     for (int i = 0; i < NUM_BUFFERS; i++) {
-        ring_link_payload_t *ptr = &buffer_pool[i];
+        link_payload_t *ptr = &buffer_pool[i];
         xQueueSend(free_buf_queue, &ptr, 0);
     }
 
@@ -130,8 +130,8 @@ esp_err_t spi_init(QueueHandle_t **rx_queue) {
  * Triggers INTR and waits for master response before transmiting
 */
 esp_err_t spi_transmit(void *p, size_t len) {
-    ring_link_payload_t* tx_payload = (ring_link_payload_t*)p;
-    ring_link_payload_t* rx_payload;
+    link_payload_t* tx_payload = (link_payload_t*)p;
+    link_payload_t* rx_payload;
 
     ESP_LOGD(TAG, "Pre-transmit payload - Type: 0x%02x, ID: %d, TTL: %d", 
              tx_payload->buffer_type, tx_payload->id, tx_payload->ttl);

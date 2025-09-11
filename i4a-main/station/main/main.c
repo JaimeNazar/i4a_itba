@@ -5,7 +5,7 @@
 #include "config.h"
 #include "utils.h"
 #include "wifi.h"
-#include "ring_link.h"
+#include "link.h"
 #include "device.h"
 #include "client.h"
 
@@ -30,7 +30,7 @@ void app_main(void) {
 
     ESP_ERROR_CHECK(wifi_init());
 
-    ESP_ERROR_CHECK(ring_link_init());
+    ESP_ERROR_CHECK(link_init());
 
     device_init(device_ptr, device_uuid, device_orientation, wifi_ssid_prefix, wifi_password, ap_channel_to_emit, ap_max_sta_connections, device_is_root, mode);
     device_start_station(device_ptr);
