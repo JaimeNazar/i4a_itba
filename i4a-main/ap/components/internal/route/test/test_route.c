@@ -11,7 +11,7 @@
 
 #include "lwip_custom_hooks.h"
 #include "route.h"
-#include "ring_link.h"
+#include "link.h"
 #include "wifi.h"
 
 
@@ -59,7 +59,7 @@ void setup_custom_hook_test()
         ESP_ERROR_CHECK(esp_event_loop_create_default());
         config_setup();
         config_print();
-        ESP_ERROR_CHECK(ring_link_init());
+        ESP_ERROR_CHECK(link_init());
         ESP_ERROR_CHECK(wifi_init());
         ESP_ERROR_CHECK(wifi_netif_init());
         init_tests = true;
@@ -119,7 +119,7 @@ TEST_CASE("Test: route to SPI network", "[route]")
     TEST_ASSERT_NOT_NULL(netif_route);
     
     // Check tx interface
-    esp_netif_t * tx_netif = get_ring_link_tx_netif();
+    esp_netif_t * tx_netif = get_link_tx_netif();
     struct netif * tx_netif_impl = esp_netif_get_netif_impl(tx_netif);
     TEST_ASSERT_EQUAL(netif_route, tx_netif_impl);
 
@@ -258,7 +258,7 @@ TEST_CASE("Test: route selection based on priority and specificity", "[route]") 
     TEST_ASSERT_NOT_NULL(netif_route);
 
     // Verify that the specific route is selected (SPI interface)
-    esp_netif_t *spi_netif = get_ring_link_tx_netif();
+    esp_netif_t *spi_netif = get_link_tx_netif();
     struct netif *spi_netif_impl = esp_netif_get_netif_impl(spi_netif);
     TEST_ASSERT_EQUAL(netif_route, spi_netif_impl);
 
@@ -294,7 +294,7 @@ TEST_CASE("Test: dynamic updates to routing table", "[route]") {
     TEST_ASSERT_NOT_NULL(netif_route);
 
     // Verify that the default interface (SPI) is returned
-    esp_netif_t *spi_netif = get_ring_link_tx_netif();
+    esp_netif_t *spi_netif = get_link_tx_netif();
     struct netif *spi_netif_impl = esp_netif_get_netif_impl(spi_netif);
     TEST_ASSERT_EQUAL(netif_route, spi_netif_impl);
 

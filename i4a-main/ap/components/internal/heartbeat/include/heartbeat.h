@@ -3,7 +3,7 @@
 #include <esp_timer.h>
 #include <esp_log.h>
 
-#include "ring_link_internal.h"
+#include "link_internal.h"
 
 
 #ifdef __cplusplus

@@ -8,6 +8,6 @@ idf_component_register(SRC_DIRS "."
                                 esp_system
                                 nvs_flash
                                 test_utils
-                                ring_link
+                                link
                                 wifi
                                 )
