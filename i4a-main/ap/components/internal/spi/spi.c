@@ -513,7 +513,7 @@ esp_err_t spi_init(QueueHandle_t **rx_queue) {
         }
     }
 
-    // inicializo punteros a queues
+    // Init queues pointers
     free_buf_queue = xQueueCreate(NUM_BUFFERS, sizeof(link_payload_t *));
     spi_rx_queue = xQueueCreate(NUM_BUFFERS, sizeof(link_payload_t *));
 
@@ -523,7 +523,7 @@ esp_err_t spi_init(QueueHandle_t **rx_queue) {
     }
     *rx_queue = &spi_rx_queue;
 
-    // Inicializar pool de buffers
+    // Init buffer pool
     for (int i = 0; i < NUM_BUFFERS; i++) {
         link_payload_t *ptr = &buffer_pool[i];
         xQueueSend(free_buf_queue, &ptr, 0);
@@ -539,34 +539,34 @@ esp_err_t spi_transmit(void *p, size_t len) {
              tx_payload->buffer_type, tx_payload->id, tx_payload->ttl);
 
     // Get the payload destination
-    uint32_t slave_id = tx_payload->dst_id;
+    uint32_t dst_id = tx_payload->dst_id;
 
-    // NOTE: Upper level function should handle other types
-    if (slave_id >= CONFIG_ID_CENTER) {
-        ESP_LOGE(TAG, "Failed to transmit payload, invalid destination");
-        return ESP_FAIL;
+    if (dst_id == CONFIG_ID_ALL) {
+        esp_err_t ret;
+
+        // Go through all the slaves and transmit the payload
+        for (int i = 0; i < SPI_NO_SLAVES; i++) {
+            // Wait for a free buffer, in case the slaves transmits something
+            xQueueReceive(free_buf_queue, &rx_payload, portMAX_DELAY);
+
+            ret = spi_transaction(dst_id, (uint8_t*)tx_payload,(uint8_t*)rx_payload, len, completion_cb, NULL);
+            if (ret != ESP_OK) {
+                ESP_LOGE(TAG, "Failed to transmit payload to all");
+                return ret;
+            }
+        }
+
+    } else if (dst_id < CONFIG_ID_CENTER) {
+        xQueueReceive(free_buf_queue, &rx_payload, portMAX_DELAY);
+        
+        return spi_transaction(dst_id, (uint8_t*)tx_payload,(uint8_t*)rx_payload, len, completion_cb, NULL);
     }
-
-    // Get the appropriate device handle
-    spi_device_handle_t device_handle;
-
-    if (slaves[slave_id].initialized) {
-            int device_index = slaves[slave_id].device_index;
-            device_handle = spi_devices[device_index].handle;
-    } else {
-        ESP_LOGE(TAG, "Failed to transmit payload, device not initilized");
-        return ESP_FAIL;
-    }
-
-    // Wait for a free buffer, in case the slaves transmits something
-    xQueueReceive(free_buf_queue, &rx_payload, portMAX_DELAY);
-
-    // TODO: Manage rx buffer
-    return spi_transaction(slave_id, (uint8_t*)tx_payload,(uint8_t*)rx_payload, len, completion_cb, NULL);
+        
+    ESP_LOGE(TAG, "Failed to transmit payload, invalid destination");
+    return ESP_FAIL;
 }
 
-esp_err_t spi_free_rx_buffer(void *p)
-{
+esp_err_t spi_free_rx_buffer(void *p) {
     xQueueSend(free_buf_queue, &p, 0);
     return ESP_OK;
 }

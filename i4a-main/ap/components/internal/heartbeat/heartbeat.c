@@ -34,7 +34,7 @@ static void heartbeat_callback() {
     }
     s_heartbeat_id++;
 }
-
+// TODO: Remove heartbeat, or just adapt it?
 esp_err_t heartbeat_init(void) {
     esp_timer_handle_t timer_handle;
     esp_timer_create_args_t timer_args = {
