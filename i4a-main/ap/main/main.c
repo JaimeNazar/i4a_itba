@@ -34,7 +34,7 @@ void app_main(void) {
 
     uint8_t device_orientation = config_get_id();
 
-    char *wifi_network_prefix = "I4A";
+    char *wifi_network_prefix = "AP_test";
     char *wifi_network_password = "test123456";
 
     uint8_t ap_channel_to_emit = (rand() % 11) + 1;

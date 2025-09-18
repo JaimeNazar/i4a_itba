@@ -26,8 +26,7 @@ extern "C" {
 
 #define SPI_MODE 0
 
-// TODO: Make it dinamic depending on orientation
-#define SPI_GPIO_INTR 12
+#define SPI_GPIO_INTR 14
 
 #if CONFIG_SPI_FREQ_8M
 #define SPI_FREQ SPI_MASTER_FREQ_8M

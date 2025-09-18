@@ -56,7 +56,6 @@ static spi_trans_t          current_trans;
 static QueueHandle_t        free_trans_queue;
 static TaskHandle_t         spi_task_handle;
 static QueueHandle_t        completion_queue;
-static QueueHandle_t        gpio_evt_queue; // Queue for ISR -> task communication
 
 
 // CS pins for multiple slaves, N=0, S, E, W.
@@ -280,7 +279,7 @@ static void IRAM_ATTR gpio_isr_handler(void* arg) {
 
     BaseType_t xHigherPriorityTaskWoken = pdFALSE;
 
-    xQueueSendFromISR(gpio_evt_queue, &slave_id, NULL);
+    xQueueSendFromISR(gpio_int_queue, &slave_id, NULL);
 
     // Yield if a higher-priority task was woken
     if (xHigherPriorityTaskWoken) {
