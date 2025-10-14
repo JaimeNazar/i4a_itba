@@ -6,24 +6,12 @@
 
 static const char* TAG = "==> SPI_AP";
 
-// Transaction completion callback function type
-typedef void (*spi_completion_cb_t)(int slave_index, esp_err_t result, uint8_t *rx_buffer);
-
-// Completion notification structure
-typedef struct {
-    int                 slave_index;
-    esp_err_t           result;
-    spi_completion_cb_t callback;
-    uint8_t             *rx_buffer;
-} completion_notification_t;
-
 // SPI transaction structure
 typedef struct {
     int                 slave_index;
     uint8_t             *tx_data;
     uint8_t             *rx_data;
     size_t              length;
-    spi_completion_cb_t completion_cb;
     void                *user_data;
     spi_transaction_t   spi_trans;
     bool                in_use;
@@ -55,8 +43,6 @@ static spi_trans_t          current_trans;
 
 static QueueHandle_t        free_trans_queue;
 static TaskHandle_t         spi_task_handle;
-static QueueHandle_t        completion_queue;
-
 
 // CS pins for multiple slaves, N=0, S, E, W.
 static const int cs_pins[] = {5, 4, 17, 16};
@@ -98,11 +84,12 @@ void cs_post_cb(spi_transaction_t *t) {
 
     link_payload_t *payload = (link_payload_t *)t->rx_buffer;
     spi_trans_t *trans = (spi_trans_t*)t->user;
+    
+    BaseType_t xHigherPriorityTaskWoken = pdFALSE;
 
-    // Store rx data in the queue
-    if (xQueueSend(spi_rx_queue, &payload, 0) != pdTRUE) {
+    if (xQueueSendFromISR(spi_rx_queue, &payload, &xHigherPriorityTaskWoken) != pdTRUE) {
         // Cola llena, descartar el mensaje (¡devolver buffer!)
-        xQueueSend(free_buf_queue, &payload, 0);
+        xQueueSendFromISR(free_buf_queue, &payload, &xHigherPriorityTaskWoken);
     }
 
     if (trans) {
@@ -115,23 +102,13 @@ void cs_post_cb(spi_transaction_t *t) {
             xSemaphoreGive(spi_mutex);
         }
         
-        // Send completion notification
-        if (trans->completion_cb) {
-            // Get free rx buffer from pool
-            completion_notification_t notification = {
-                .slave_index = trans->slave_index,
-                .result      = ESP_OK,
-                .callback    = trans->completion_cb,
-                .rx_buffer   = trans->spi_trans.rx_buffer
-            };
-            //ESP_LOGI(TAG, "%s", trans->spi_trans.rx_buffer);
-            xQueueSend(completion_queue, &notification, 0);
-        }
-        
         // Return transaction to pool
         trans->in_use = false;
-        xQueueSend(free_trans_queue, &trans, 0);
+        xQueueSendFromISR(free_trans_queue, &trans, 0);
     }
+
+    if (xHigherPriorityTaskWoken) portYIELD_FROM_ISR();
+    
 }
 
 /*
@@ -178,43 +155,10 @@ int create_spi_device(int slave_index) {
     return device_index;
 }
 
-// Task to handle completion callbacks
-void spi_completion_task(void *pvParameters) {
-    completion_notification_t notification;
-    
-    while (1) {
-        if (xQueueReceive(completion_queue, &notification, portMAX_DELAY)) {
-            if (notification.callback) {
-                notification.callback(notification.slave_index, notification.result, notification.rx_buffer);
-            }
-
-        }
-    }
-}
-
-// Example completion callbacks - For DEBUGGING
-void completion_cb(int slave_id, esp_err_t result, uint8_t *rx_buffer) {
-    if (result == ESP_OK) {
-        ESP_LOGI(TAG, "Transaction completed successfully for slave %d", slave_id);
-        if(rx_buffer == NULL) {
-            ESP_LOGE(TAG, "No receive buffer provided for slave %d", slave_id);
-        } else {
-            if( rx_buffer[0] == 0 ) {
-                ESP_LOGI(TAG, "Received empty data from slave %d", slave_id);
-            } else {
-                // Assuming rx_buffer is a null-terminated string for demonstration
-                ESP_LOGI(TAG, "Read completed for slave %d: %s", slave_id, rx_buffer);
-            }
-        }
-    } else {
-        ESP_LOGE(TAG, "Transaction failed for slave %d: %s", slave_id, esp_err_to_name(result));
-    }
-}
-
 // Generic transaction function
 esp_err_t spi_transaction(int slave_index, 
                                uint8_t *tx_buffer, uint8_t *rx_buffer, size_t len,
-                               spi_completion_cb_t completion_cb, void *user_data) {
+                               void *user_data) {
     
     if (slave_index >= SPI_NO_SLAVES || !slaves[slave_index].initialized) {
         ESP_LOGE(TAG, "Invalid or uninitialized slave index %d", slave_index);
@@ -233,7 +177,6 @@ esp_err_t spi_transaction(int slave_index,
     trans->tx_data       = tx_buffer;
     trans->rx_data       = rx_buffer;
     trans->length        = len;
-    trans->completion_cb = completion_cb;
     trans->user_data     = user_data;
     trans->in_use        = true;
 
@@ -312,9 +255,9 @@ static void gpio_int_task(void* arg) {
             // Wait for a free buffer
             if (xQueueReceive(free_buf_queue, &payload, portMAX_DELAY) != pdTRUE) continue;
 
-            // TODO: Fill TX with dummy data
+            // TODO: Fill TX with dummy data, CHANGE SIZEEE
             // Blocking transmission
-            esp_err_t ret = spi_transaction(slave_id, NULL, (uint8_t*)payload, SPI_BUFFER_SIZE, completion_cb, NULL);
+            esp_err_t ret = spi_transaction(slave_id, NULL, (uint8_t*)payload, 4096, NULL);
 
             if (ret != ESP_OK) {
                 // Si hubo error, devolver el buffer al pool
@@ -390,22 +333,12 @@ esp_err_t init_transaction_system() {
         xQueueSend(free_trans_queue, &trans, 0);
     }
     
-    // Create completion queue
-    completion_queue = xQueueCreate(TRANSACTION_POOL_SIZE, sizeof(completion_notification_t));
-    if (!completion_queue) {
-        ESP_LOGE(TAG, "Failed to create completion queue");
-        return ESP_ERR_NO_MEM;
-    }
-    
     // Create mutex
     spi_mutex = xSemaphoreCreateMutex();
     if (!spi_mutex) {
         ESP_LOGE(TAG, "Failed to create SPI mutex");
         return ESP_ERR_NO_MEM;
     }
-    
-    // Create completion task
-    xTaskCreate(spi_completion_task, "spi_completion", 4096, NULL, 5, &spi_task_handle);
     
     ESP_LOGI(TAG, "Transaction system initialized");
     return ESP_OK;
@@ -483,7 +416,7 @@ static esp_err_t intr_init() {
         (void *)CONFIG_ORIENTATION_WEST);
 
     // Create a task to handle GPIO events
-    xTaskCreate(gpio_int_task, "gpio_int_task", 2048, NULL, 10, NULL);
+    xTaskCreate(gpio_int_task, "gpio_int_task", 4096, NULL, 10, NULL);
 
     return ESP_OK;
 }
@@ -532,6 +465,9 @@ esp_err_t spi_init(QueueHandle_t **rx_queue) {
 }
 
 esp_err_t spi_transmit(void *p, size_t len) {
+    if (p == NULL)
+        return ESP_FAIL;
+
     link_payload_t* tx_payload = (link_payload_t*)p;
     link_payload_t* rx_payload;
     ESP_LOGD(TAG, "Pre-transmit payload - Type: 0x%02x, ID: %d, TTL: %d", 
@@ -540,15 +476,18 @@ esp_err_t spi_transmit(void *p, size_t len) {
     // Get the payload destination
     uint32_t dst_id = tx_payload->dst_id;
 
-    if (dst_id == CONFIG_ID_ALL) {
+    if (dst_id == CONFIG_ID_ALL || dst_id == CONFIG_ID_ANY) {
         esp_err_t ret;
 
         // Go through all the slaves and transmit the payload
         for (int i = 0; i < SPI_NO_SLAVES; i++) {
+
+            if (!slaves[i].initialized) continue; 
+
             // Wait for a free buffer, in case the slaves transmits something
             xQueueReceive(free_buf_queue, &rx_payload, portMAX_DELAY);
 
-            ret = spi_transaction(dst_id, (uint8_t*)tx_payload,(uint8_t*)rx_payload, len, completion_cb, NULL);
+            ret = spi_transaction(i, (uint8_t*)tx_payload,(uint8_t*)rx_payload, len, NULL);
             if (ret != ESP_OK) {
                 ESP_LOGE(TAG, "Failed to transmit payload to all");
                 return ret;
@@ -558,14 +497,16 @@ esp_err_t spi_transmit(void *p, size_t len) {
     } else if (dst_id < CONFIG_ID_CENTER) {
         xQueueReceive(free_buf_queue, &rx_payload, portMAX_DELAY);
         
-        return spi_transaction(dst_id, (uint8_t*)tx_payload,(uint8_t*)rx_payload, len, completion_cb, NULL);
+        return spi_transaction(dst_id, (uint8_t*)tx_payload,(uint8_t*)rx_payload, len, NULL);
+    } else {
+        ESP_LOGE(TAG, "Failed to transmit payload, invalid destination: %d", tx_payload->dst_id);
     }
         
-    ESP_LOGE(TAG, "Failed to transmit payload, invalid destination");
     return ESP_FAIL;
 }
 
 esp_err_t spi_free_rx_buffer(void *p) {
-    xQueueSend(free_buf_queue, &p, 0);
+    link_payload_t *buf = (link_payload_t*)p;
+    xQueueSend(free_buf_queue, &buf, 0);
     return ESP_OK;
 }

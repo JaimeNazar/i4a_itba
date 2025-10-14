@@ -28,7 +28,7 @@ static void spi_polling_task(void *pvParameters) {
         t.length = SPI_BUFFER_SIZE * 8;
         t.rx_buffer = payload;
 
-        esp_err_t ret = spi_slave_transmit(SPI_HOST_USED, &t, portMAX_DELAY);
+        esp_err_t ret = spi_slave_queue_trans(SPI_HOST_USED, &t, portMAX_DELAY);
         if (ret != ESP_OK) {
             // Si hubo error, devolver el buffer al pool
             ESP_LOGE(TAG, "Failed to spi_slave_queue_trans");
@@ -152,6 +152,9 @@ esp_err_t spi_transmit(void *p, size_t len) {
     gpio_set_level(SPI_GPIO_INTR, 0);
     vTaskDelay(pdMS_TO_TICKS(1));       // Short pulse
     gpio_set_level(SPI_GPIO_INTR, 1);   // Return to idle (high)
+
+    spi_slave_transaction_t *ret_trans;
+    ESP_ERROR_CHECK(spi_slave_get_trans_result(SPI_HOST_USED, &ret_trans, portMAX_DELAY));
 
     return ESP_OK;
 }
