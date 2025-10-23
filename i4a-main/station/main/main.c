@@ -25,7 +25,7 @@ void app_main(void) {
     const char *wifi_ssid_prefix = "AP_nodo_1";
     const char *wifi_password = "test123456";
     const char *device_uuid = "ESP_02";
-    uint16_t device_orientation = 0;
+    uint16_t device_orientation = 2;
     uint8_t ap_channel_to_emit = 6;
     uint8_t ap_max_sta_connections = 4;
     uint8_t device_is_root = 0;
