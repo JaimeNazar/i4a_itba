@@ -4,16 +4,24 @@
 
 #include "link_payload.h"
 
+#define NUM_BUFFERS 8
 
 static spi_device_handle_t s_spi_device_handle = {0};
 static const char* TAG = "==> SPI_STATION";
 
-#define NUM_BUFFERS  8
-
 DMA_ATTR static link_payload_t buffer_pool[NUM_BUFFERS] __attribute__((aligned(4)));  // Buffers preasignados
-static QueueHandle_t free_tx_queue = NULL;   // Used only by spi_transmit
-static QueueHandle_t free_rx_queue = NULL;   // Used only by polling task
+static QueueHandle_t free_buf_queue = NULL;       // Buffers libres
 static QueueHandle_t spi_rx_queue = NULL;         // Mensajes recibidos
+
+// Structure to hold transaction data
+typedef struct {
+    uint8_t     data[SPI_BUFFER_SIZE];
+    size_t      length;
+    uint32_t    timestamp;
+} spi_transaction_data_t;
+
+// Semaphore for transaction completion
+SemaphoreHandle_t spi_trans_semaphore;
 
 /*
  * Wait for a free buffer and poll the master for new data
@@ -23,35 +31,36 @@ static void spi_polling_task(void *pvParameters) {
 
     while (1) {
         // Esperar un buffer libre del pool
-        if (xQueueReceive(free_rx_queue, &payload, portMAX_DELAY) != pdTRUE) continue;
+        if (xQueueReceive(free_buf_queue, &payload, portMAX_DELAY) != pdTRUE) continue;
 
         spi_slave_transaction_t t = { 0 };
-        t.length = sizeof(link_payload_t) * 8;
+        t.length = SPI_BUFFER_SIZE * 8;
         t.rx_buffer = payload;
-        t.tx_buffer = NULL; // polling, no TX
 
-        esp_err_t ret = spi_slave_queue_trans(SPI_HOST_USED, &t, portMAX_DELAY);
+        esp_err_t ret = spi_slave_transmit(SPI_HOST_USED, &t, portMAX_DELAY);
         if (ret != ESP_OK) {
             // Si hubo error, devolver el buffer al pool
             ESP_LOGE(TAG, "Failed to spi_slave_queue_trans");
-            xQueueSend(free_rx_queue, &payload, 0);
+            xQueueSend(free_buf_queue, &payload, 0);
         }
         taskYIELD();
     }
 }
 
-void IRAM_ATTR spi_post_trans_cb(spi_slave_transaction_t *trans) {
-    link_payload_t *rx_buf = (link_payload_t*)trans->rx_buffer;
+void IRAM_ATTR spi_slave_post_trans_cb(spi_slave_transaction_t *trans) {
+    link_payload_t *payload = (link_payload_t *) trans->rx_buffer;
 
+    // Signal that transaction is complete
     BaseType_t xHigherPriorityTaskWoken = pdFALSE;
-
-    // Always enqueue RX buffer for processing
-    if (xQueueSendFromISR(spi_rx_queue, &rx_buf, &xHigherPriorityTaskWoken) != pdTRUE) {
-        // If RX queue is full, return to free pool
-        xQueueSendFromISR(free_rx_queue, &rx_buf, &xHigherPriorityTaskWoken);
+    
+    if (xQueueSendFromISR(spi_rx_queue, &payload, &xHigherPriorityTaskWoken) != pdTRUE) {
+        // Cola llena, descartar el mensaje (¡devolver buffer!)
+        xQueueSendFromISR(free_buf_queue, &payload, &xHigherPriorityTaskWoken);
     }
 
-    if (xHigherPriorityTaskWoken) portYIELD_FROM_ISR();
+    if (xHigherPriorityTaskWoken) {
+        portYIELD_FROM_ISR();
+    }
 }
 
 /* 
@@ -82,14 +91,13 @@ esp_err_t spi_init(QueueHandle_t **rx_queue) {
 
     ESP_LOGD(TAG, "Setting up SPI bus");
 
-    // SPI bus setup
-    spi_bus_config_t buscfg={
-        .mosi_io_num    =   SPI_GPIO_MOSI,
-        .miso_io_num    =   SPI_GPIO_MISO,
-        .sclk_io_num    =   SPI_GPIO_SCLK,
-        .quadwp_io_num  =   -1,
-        .quadhd_io_num  =   -1,
-    };
+    // Create semaphore and queue
+    spi_trans_semaphore = xSemaphoreCreateBinary();
+    
+    if (spi_trans_semaphore == NULL) {
+        ESP_LOGE(TAG, "Failed to create semaphore");
+        return ESP_FAIL;
+    }
 
     // Configuration for the SPI slave interface
     spi_slave_interface_config_t slvcfg={
@@ -97,35 +105,39 @@ esp_err_t spi_init(QueueHandle_t **rx_queue) {
         .spics_io_num   =   SPI_GPIO_CS,
         .queue_size     =   SPI_QUEUE_SIZE,
         .flags          =   0,
-        //.post_setup_cb=spi_post_setup_cb,
-        .post_trans_cb=spi_post_trans_cb
+        //.post_setup_cb  = spi_slave_pre_trans_cb,
+        .post_trans_cb  = spi_slave_post_trans_cb
+    };
+
+    // SPI bus setup
+    spi_bus_config_t buscfg={
+        .mosi_io_num    =   SPI_GPIO_MOSI,
+        .miso_io_num    =   SPI_GPIO_MISO,
+        .sclk_io_num    =   SPI_GPIO_SCLK,
+        .quadwp_io_num      = -1,
+        .quadhd_io_num      = -1,
+        .max_transfer_sz    = SPI_BUFFER_SIZE,
     };
 
     // Initialize SPI slave interface
     ESP_ERROR_CHECK(spi_slave_initialize(SPI_HOST_USED, &buscfg, &slvcfg, SPI_DMA_CH_AUTO));
 
-    // Initialize RX queues
-    free_tx_queue = xQueueCreate(NUM_BUFFERS / 2, sizeof(link_payload_t*));
-    free_rx_queue = xQueueCreate(NUM_BUFFERS / 2, sizeof(link_payload_t*));
-    spi_rx_queue = xQueueCreate(NUM_BUFFERS, sizeof(link_payload_t*));
-
-    if (!free_tx_queue || !free_rx_queue || !spi_rx_queue) {
-        ESP_LOGE(TAG, "Failed to create queues");
+    // Initialize queues
+    free_buf_queue = xQueueCreate(NUM_BUFFERS, sizeof(link_payload_t *));
+    spi_rx_queue = xQueueCreate(NUM_BUFFERS, sizeof(link_payload_t *));
+    if (free_buf_queue == NULL || spi_rx_queue == NULL) {
+        ESP_LOGE(TAG, "Failed to create queue");
         return ESP_FAIL;
     }
     *rx_queue = &spi_rx_queue;
 
-    // Initialize RX buffers
+    // Initialize buffer pool
     for (int i = 0; i < NUM_BUFFERS; i++) {
-        link_payload_t *buf = &buffer_pool[i];
-        if (i < NUM_BUFFERS / 2) {
-            xQueueSend(free_tx_queue, &buf, 0);
-        } else {
-            xQueueSend(free_rx_queue, &buf, 0);
-        }
+        link_payload_t *ptr = &buffer_pool[i];
+        xQueueSend(free_buf_queue, &ptr, 0);
     }
 
-    // inicializo tarea de polling
+    // Initialize polling task
     xTaskCreatePinnedToCore(spi_polling_task, "spi_polling_task", 4096, NULL, 10, NULL, 1);
 
     // Setup interrupt pin
@@ -141,46 +153,47 @@ esp_err_t spi_transmit(void *p, size_t len) {
     link_payload_t* tx_payload = (link_payload_t*)p;
     link_payload_t* rx_payload;
 
+    esp_err_t ret;
+
     ESP_LOGD(TAG, "Pre-transmit payload - Type: 0x%02x, ID: %d, TTL: %d", 
              tx_payload->buffer_type, tx_payload->id, tx_payload->ttl);
 
     // Esperar un buffer libre del pool
-    xQueueReceive(free_rx_queue, &rx_payload, portMAX_DELAY);
+    xQueueReceive(free_buf_queue, &rx_payload, portMAX_DELAY);
 
-    spi_slave_transaction_t t = {
+    spi_slave_transaction_t trans = {
         .length = len * 8,
         .tx_buffer = p,
         .rx_buffer = rx_payload,
     };
     
-    // Enqueue and wait for master
-    esp_err_t ret = spi_slave_queue_trans(SPI_HOST_USED, &t, portMAX_DELAY);
+    // Queue transaction and wait for completion
+    ret = spi_slave_queue_trans(SPI_HOST_USED, &trans, portMAX_DELAY);
     if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to queue SPI transmit");
-        xQueueSend(free_tx_queue, &rx_payload, 0);
-        return ret;
+        ESP_LOGE(TAG, "Failed to queue transaction: %s", esp_err_to_name(ret));
+        vTaskDelay(pdMS_TO_TICKS(10));
+        xQueueSend(free_buf_queue, &rx_payload, 0);
+        return ESP_FAIL;
     }
 
     // Interrupt master
     gpio_set_level(SPI_GPIO_INTR, 0);
-    vTaskDelay(pdMS_TO_TICKS(1));       // Short pulse
+    vTaskDelay(pdMS_TO_TICKS(10));       // Short pulse
     gpio_set_level(SPI_GPIO_INTR, 1);   // Return to idle (high)
 
     spi_slave_transaction_t *ret_trans;
     ret = spi_slave_get_trans_result(SPI_HOST_USED, &ret_trans, portMAX_DELAY);
     if (ret != ESP_OK) {
         ESP_LOGE("SPI_STATION", "SPI transaction failed");
-        xQueueSend(free_tx_queue, &rx_payload, 0);
+        xQueueSend(free_buf_queue, &rx_payload, 0);
         return ret;
     }
 
     return ESP_OK;
 }
 
-// TODO: Change to TX queue and process end of comms with master
-
 esp_err_t spi_free_rx_buffer(void *p)
 {
-    xQueueSend(free_tx_queue, &p, 0);
+    xQueueSend(free_buf_queue, &p, 0);
     return ESP_OK;
 }
