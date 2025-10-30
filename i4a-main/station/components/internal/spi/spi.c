@@ -15,13 +15,16 @@ static QueueHandle_t spi_rx_queue = NULL;         // Mensajes recibidos
 
 // Structure to hold transaction data
 typedef struct {
-    uint8_t     data[SPI_BUFFER_SIZE];
+    uint8_t     data[sizeof(link_payload_t)];
     size_t      length;
     uint32_t    timestamp;
 } spi_transaction_data_t;
 
 // Semaphore for transaction completion
 SemaphoreHandle_t spi_trans_semaphore;
+
+// Buffers for transactions
+DMA_ATTR static uint8_t dma_tx_buf[sizeof(link_payload_t)];
 
 /*
  * Wait for a free buffer and poll the master for new data
@@ -34,10 +37,11 @@ static void spi_polling_task(void *pvParameters) {
         if (xQueueReceive(free_buf_queue, &payload, portMAX_DELAY) != pdTRUE) continue;
 
         spi_slave_transaction_t t = { 0 };
-        t.length = SPI_BUFFER_SIZE * 8;
+        t.length = sizeof(link_payload_t) * 8;
         t.rx_buffer = payload;
 
         esp_err_t ret = spi_slave_transmit(SPI_HOST_USED, &t, portMAX_DELAY);
+
         if (ret != ESP_OK) {
             // Si hubo error, devolver el buffer al pool
             ESP_LOGE(TAG, "Failed to spi_slave_queue_trans");
@@ -155,18 +159,30 @@ esp_err_t spi_transmit(void *p, size_t len) {
 
     esp_err_t ret;
 
+
+    ESP_LOGI(TAG, "REQUEST-TX: ");
+    ESP_LOGI(TAG, "Size: %d", tx_payload->len);
+    ESP_LOGI(TAG, "Id: %d", tx_payload->id);
+
     ESP_LOGD(TAG, "Pre-transmit payload - Type: 0x%02x, ID: %d, TTL: %d", 
              tx_payload->buffer_type, tx_payload->id, tx_payload->ttl);
+
+    if (sizeof(link_payload_t) > len) {
+        ESP_LOGE(TAG, "Payload size too large: %d(Expected: %d)", len, sizeof(link_payload_t));
+        return ESP_ERR_NO_MEM;
+    }
 
     // Esperar un buffer libre del pool
     xQueueReceive(free_buf_queue, &rx_payload, portMAX_DELAY);
 
+    memcpy(dma_tx_buf, tx_payload, len);
+
     spi_slave_transaction_t trans = {
         .length = len * 8,
-        .tx_buffer = p,
+        .tx_buffer = dma_tx_buf,
         .rx_buffer = rx_payload,
     };
-    
+
     // Queue transaction and wait for completion
     ret = spi_slave_queue_trans(SPI_HOST_USED, &trans, portMAX_DELAY);
     if (ret != ESP_OK) {
@@ -176,6 +192,12 @@ esp_err_t spi_transmit(void *p, size_t len) {
         return ESP_FAIL;
     }
 
+    link_payload_t* payload = (link_payload_t*) dma_tx_buf;
+
+    ESP_LOGI(TAG, "ACTUAL-TX: ");
+    ESP_LOGI(TAG, "Size: %d", payload->len);
+    ESP_LOGI(TAG, "Id: %d", payload->id);
+
     // Interrupt master
     gpio_set_level(SPI_GPIO_INTR, 0);
     vTaskDelay(pdMS_TO_TICKS(10));       // Short pulse
@@ -183,6 +205,7 @@ esp_err_t spi_transmit(void *p, size_t len) {
 
     spi_slave_transaction_t *ret_trans;
     ret = spi_slave_get_trans_result(SPI_HOST_USED, &ret_trans, portMAX_DELAY);
+
     if (ret != ESP_OK) {
         ESP_LOGE("SPI_STATION", "SPI transaction failed");
         xQueueSend(free_buf_queue, &rx_payload, 0);

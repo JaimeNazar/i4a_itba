@@ -34,7 +34,7 @@ void app_main(void) {
 
     uint8_t device_orientation = config_get_id();
 
-    char *wifi_network_prefix = "AP_nodo_1";
+    char *wifi_network_prefix = "AP_nodo_2";
     char *wifi_network_password = "test123456";
 
     uint8_t ap_channel_to_emit = (rand() % 11) + 1;
@@ -46,7 +46,7 @@ void app_main(void) {
 
     generate_subnet_from_id(device_orientation, network_cidr, network_gateway, sizeof(network_cidr));
 
-    uint8_t device_is_root = 1;
+    uint8_t device_is_root = 0;
     Device_Mode mode = AP;
 
     ESP_ERROR_CHECK(wifi_init());

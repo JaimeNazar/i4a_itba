@@ -7,13 +7,13 @@
 static const char* TAG = "==> SPI_AP";
 
 // Transaction completion callback function type
-typedef void (*spi_completion_cb_t)(int slave_index, esp_err_t result, uint8_t *rx_buffer);
+typedef void (*spi_completion_cb_t)(int slave_index, esp_err_t result, link_payload_t *rx_buffer);
 
 // SPI transaction structure
 typedef struct {
     int                 slave_index;
-    uint8_t             *tx_data;
-    uint8_t             *rx_data;
+    link_payload_t *    tx_data;
+    link_payload_t *    rx_data;
     size_t              length;
     spi_completion_cb_t completion_cb;
     void                *user_data;
@@ -41,7 +41,7 @@ typedef struct {
     int                 slave_index;
     esp_err_t           result;
     spi_completion_cb_t callback;
-    uint8_t             *rx_buffer;
+    link_payload_t *    rx_buffer;
 } completion_notification_t;
 
 #define NUM_BUFFERS  8
@@ -64,11 +64,9 @@ static QueueHandle_t gpio_evt_queue;
 static spi_slave_config_t   slaves[SPI_NO_SLAVES];
 static spi_device_t         spi_devices[SPI_MAX_DEVICES]; // The actual 3 devices that the SPI bus support
 
-// For TX buffer in RX only calls
-WORD_ALIGNED_ATTR uint8_t txdata[SPI_NO_SLAVES][SPI_MAX_TRN_SZ];
-
 // Link payload data
 DMA_ATTR static link_payload_t buffer_pool[NUM_BUFFERS] __attribute__((aligned(4)));  // Buffers preasignados
+
 static QueueHandle_t free_buf_queue = NULL;       // Free buffers
 static QueueHandle_t spi_rx_queue = NULL;         // RX populated buffers
 
@@ -81,6 +79,10 @@ static const int cs_pins[] = {5, 4, 17, 16};
 
 // INT pins for multiple slaves, N=0, S, E, W.
 static const int intr_pins[] = {26, 12, 27, 14};
+
+// Buffers for transactions
+DMA_ATTR static uint8_t dma_tx_buf[sizeof(link_payload_t)];
+DMA_ATTR static uint8_t dma_rx_buf[sizeof(link_payload_t)];
 
 static void spi_deselect_all_slaves() {
     for (int i = 0; i < SPI_NO_SLAVES; i++) {
@@ -197,18 +199,14 @@ void spi_completion_task(void *pvParameters) {
     }
 }
 
-void completion_cb(int slave_id, esp_err_t result, uint8_t *rx_buffer) {
+void completion_cb(int slave_id, esp_err_t result, link_payload_t *rx_buffer) {
     if (result == ESP_OK) {
         ESP_LOGI(TAG, "Transaction completed successfully for slave %d", slave_id);
         if(rx_buffer == NULL) {
             ESP_LOGE(TAG, "No receive buffer provided for slave %d", slave_id);
         } else {
-            if( rx_buffer[0] == 0 ) {
-                ESP_LOGI(TAG, "Received empty data from slave %d", slave_id);
-            } else {
-                // Assuming rx_buffer is a null-terminated string for demonstration
-                ESP_LOGI(TAG, "Read completed for slave %d: %s", slave_id, rx_buffer);
-            }
+            // Assuming rx_buffer is a null-terminated string for demonstration
+            ESP_LOGI(TAG, "Read completed for slave %d", slave_id);
         }
     } else {
         ESP_LOGE(TAG, "Transaction failed for slave %d: %s", slave_id, esp_err_to_name(result));
@@ -216,8 +214,7 @@ void completion_cb(int slave_id, esp_err_t result, uint8_t *rx_buffer) {
 }
 
 // Generic transaction function
-esp_err_t spi_transaction(int slave_index, 
-                               uint8_t *tx_buffer, uint8_t *rx_buffer, size_t len,
+esp_err_t spi_transaction(int slave_index, link_payload_t *tx_buffer, size_t len,
                                spi_completion_cb_t completion_cb, void *user_data) {
     
     if (slave_index >= SPI_NO_SLAVES || !slaves[slave_index].initialized) {
@@ -231,10 +228,32 @@ esp_err_t spi_transaction(int slave_index,
         ESP_LOGE(TAG, "No free transactions available");
         return ESP_ERR_NO_MEM;
     }
-    
+
+    // Prepare RX payload
+    link_payload_t* rx_buffer;
+
+    // Wait for a free buffer
+    if (xQueueReceive(free_buf_queue, &rx_buffer, portMAX_DELAY) != pdTRUE) {
+        ESP_LOGW(TAG, "No free DMA buffer, dropping packet");
+        return ESP_ERR_NO_MEM;
+    }
+
+    // If there's nothing to transmit, fill with dummy data
+    if (tx_buffer == NULL) {
+        memset(dma_tx_buf, (uint8_t)slave_index, SPI_MAX_TRN_SZ);
+
+    } else {
+        if (sizeof(link_payload_t) < len) {
+            ESP_LOGE(TAG, "Payload size too large: %d(Expected: %d)", len, sizeof(link_payload_t));
+            return ESP_ERR_NO_MEM;
+        }
+
+        memcpy(dma_tx_buf, tx_buffer, len);
+    }
+
     // Configure async transaction
     trans->slave_index   = slave_index;
-    trans->tx_data       = tx_buffer;
+    trans->tx_data       = (link_payload_t*)dma_tx_buf;
     trans->rx_data       = rx_buffer;
     trans->length        = len;
     trans->completion_cb = completion_cb;
@@ -245,7 +264,7 @@ esp_err_t spi_transaction(int slave_index,
     memset(&trans->spi_trans, 0, sizeof(spi_transaction_t));
     trans->spi_trans.length    = len * 8;
     trans->spi_trans.user      = trans;
-    trans->spi_trans.tx_buffer = tx_buffer;
+    trans->spi_trans.tx_buffer = dma_tx_buf;
     trans->spi_trans.rx_buffer = rx_buffer;
 
     // Increment pending transaction counter
@@ -259,11 +278,13 @@ esp_err_t spi_transaction(int slave_index,
 
     spi_device_handle_t device_handle = spi_devices[device_index].handle;
     
-   
     // Queue the transaction
     esp_err_t ret = spi_device_transmit(device_handle, &trans->spi_trans);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to queue SPI transaction for slave %d", slave_index);
+
+    link_payload_t* pay = (link_payload_t*)rx_buffer;
+
+    if (pay->len > sizeof(link_payload_t) && tx_buffer == NULL) {
+        ESP_LOGE(TAG, "Failed SPI RX for slave %d", slave_index);
         
         // Cleanup on failure
         if (xSemaphoreTake(spi_mutex, pdMS_TO_TICKS(100))) {
@@ -272,10 +293,26 @@ esp_err_t spi_transaction(int slave_index,
         }
         trans->in_use = false;
         xQueueSend(free_trans_queue, &trans, 0);
+
+        xQueueSend(free_buf_queue, &rx_buffer, 0);
+        
+        return ESP_FAIL;
+    }
+
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "Failed SPI transaction for slave %d", slave_index);
+        
+        // Cleanup on failure
+        if (xSemaphoreTake(spi_mutex, pdMS_TO_TICKS(100))) {
+            slaves[slave_index].pending_transactions--;
+            xSemaphoreGive(spi_mutex);
+        }
+        trans->in_use = false;
+        xQueueSend(free_trans_queue, &trans, 0);
+        xQueueSend(free_buf_queue, &rx_buffer, 0);
         return ret;
     }
-    
-    ESP_LOGI(TAG, "Queued async transaction for slave %d (device %d)", slave_index, device_index);
+
     return ESP_OK;
 }
 
@@ -296,7 +333,6 @@ static void IRAM_ATTR gpio_isr_handler(void* arg) {
 
 // Task to handle interrupts
 static void gpio_int_task(void* arg) {
-    link_payload_t *payload;
     uint32_t slave_id;
 
     while(1) {
@@ -304,7 +340,7 @@ static void gpio_int_task(void* arg) {
         // Block process until the queue recieves something
         xQueueReceive(gpio_evt_queue, &slave_id, portMAX_DELAY);
 
-        ESP_LOGD(TAG, "Interrupt request from slave %d", slave_id);
+        ESP_LOGI(TAG, "Interrupt request from slave %d", slave_id);
 
         // Bounds check
         if (slave_id < 0 || slave_id >= SPI_NO_SLAVES) {
@@ -314,16 +350,10 @@ static void gpio_int_task(void* arg) {
 
         // Proccess de current interrupt
         if (slaves[slave_id].initialized) {
-
-            memset(txdata[slave_id], (uint8_t)slave_id, SPI_MAX_TRN_SZ);     // Fill with test data
-            // Wait for a free buffer
-            if (xQueueReceive(free_buf_queue, &payload, portMAX_DELAY) != pdTRUE) continue;
-
             // Blocking transmission
             esp_err_t ret = spi_transaction(
                 slave_id,
-                txdata[slave_id],
-                (uint8_t*)payload,
+                NULL,
                 SPI_MAX_TRN_SZ,
                 completion_cb,
                 NULL);
@@ -399,6 +429,13 @@ esp_err_t init_transaction_system() {
         xQueueSend(free_trans_queue, &trans, 0);
     }
     
+    // Create completion queue
+    completion_queue = xQueueCreate(TRANSACTION_POOL_SIZE, sizeof(completion_notification_t));
+    if (!completion_queue) {
+        ESP_LOGE(TAG, "Failed to create completion queue");
+        return ESP_ERR_NO_MEM;
+    }
+
     // Create mutex
     spi_mutex = xSemaphoreCreateMutex();
     if (!spi_mutex) {
@@ -420,11 +457,6 @@ static esp_err_t spi_init_bus() {
     // Initialize arrays
     memset(slaves, 0, sizeof(slaves));
     memset(spi_devices, 0, sizeof(spi_devices));
-
-    // Init dummy TX data
-    for (int i = 0; i < SPI_NO_SLAVES; i++) {
-        memset(txdata[i], 0, SPI_MAX_TRN_SZ);
-    }
   
     // Initialize transaction system first
     ret = init_transaction_system();
@@ -551,32 +583,32 @@ esp_err_t spi_transmit(void *p, size_t len) {
     if (dst_id == CONFIG_ID_ALL || dst_id == CONFIG_ID_ANY) {
         esp_err_t ret;
 
-        // Go through all the slaves and transmit the payload
-        for (int i = 0; i < SPI_NO_SLAVES; i++) {
-
-            if (!slaves[i].initialized) continue; 
-
-            // Wait for a free buffer, in case the slaves transmits something
-            if(xQueueReceive(free_buf_queue, &rx_payload, 0) != pdTRUE) {
-                ESP_LOGW(TAG, "No free DMA buffer, dropping packet");
-                return ESP_ERR_NO_MEM;
-            }
-
-            ret = spi_transaction(i, (uint8_t*)tx_payload,(uint8_t*)rx_payload, len, completion_cb, NULL);
+            ret = spi_transaction(3, tx_payload, len, completion_cb, NULL);
             if (ret != ESP_OK) {
                 ESP_LOGE(TAG, "Failed to transmit payload to all");
                 return ret;
             }
-        }
+        // Go through all the slaves and transmit the payload
+        // for (int i = 0; i < SPI_NO_SLAVES; i++) {
+
+        //     if (!slaves[i].initialized) continue; 
+
+        //     // Wait for a free buffer, in case the slaves transmits something
+        //     if(xQueueReceive(free_buf_queue, &rx_payload, 0) != pdTRUE) {
+        //         ESP_LOGW(TAG, "No free DMA buffer, dropping packet");
+        //         return ESP_ERR_NO_MEM;
+        //     }
+
+        //     ret = spi_transaction(i, (uint8_t*)tx_payload,(uint8_t*)rx_payload, len, completion_cb, NULL);
+        //     if (ret != ESP_OK) {
+        //         ESP_LOGE(TAG, "Failed to transmit payload to all");
+        //         return ret;
+        //     }
+        // }
 
         return ESP_OK;
     } else if (dst_id < CONFIG_ID_CENTER) {
-        if(xQueueReceive(free_buf_queue, &rx_payload, 0) != pdTRUE) {
-            ESP_LOGW(TAG, "No free DMA buffer, dropping packet");
-            return ESP_ERR_NO_MEM;
-        }
-                
-        return spi_transaction(dst_id, (uint8_t*)tx_payload,(uint8_t*)rx_payload, len, completion_cb, NULL);
+        return spi_transaction(dst_id, tx_payload, len, completion_cb, NULL);
     } else {
         ESP_LOGE(TAG, "Failed to transmit payload, invalid destination: %d", tx_payload->dst_id);
     }
