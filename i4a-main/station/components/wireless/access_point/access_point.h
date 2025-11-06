@@ -1,4 +1,12 @@
+#ifndef _AP_H_
+#define _AP_H_
+
+#include "esp_netif.h"
 #include "esp_wifi.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /*
 * State enum to manage the state of the Access Point
@@ -17,6 +25,9 @@ struct AccessPoint {
   char password[64];
   uint8_t channel;
   bool initialized;
+  bool is_center;
+  bool server_is_up;
+  bool is_locked;
   AccessPoint_State state;
   wifi_config_t wifi_config;
   char network_cidr[16];
@@ -27,7 +38,7 @@ typedef struct AccessPoint AccessPoint;
 typedef struct AccessPoint* AccessPointPtr;
 
 // Methods
-void ap_init(AccessPointPtr ap, uint8_t wifi_channel, const char *wifi_ssid , const char *wifi_password, uint8_t wifi_max_sta_conn);
+void ap_init(AccessPointPtr ap, uint8_t wifi_channel, const char *wifi_ssid , const char *wifi_password, uint8_t wifi_max_sta_conn, bool is_center);
 void ap_print_info(AccessPointPtr ap);
 bool ap_is_initialized(AccessPointPtr ap);
 bool ap_is_active(AccessPointPtr ap);
@@ -39,5 +50,13 @@ void ap_start(AccessPointPtr ap);
 void ap_stop(AccessPointPtr ap);
 void ap_restart(AccessPointPtr ap);
 void ap_destroy_netif(AccessPointPtr ap);
+void ap_lock(AccessPointPtr ap);
+void ap_unlock(AccessPointPtr ap);
 void ap_event_handler(void* arg, esp_event_base_t event_base, int32_t event_id, void* event_data);
 void ap_set_network(AccessPointPtr ap, const char *network_cidr, const char *network_gateway, const char *network_mask);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif // _AP_H_

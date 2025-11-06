@@ -2,18 +2,18 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 
-#include "link_payload.h"
+#include "ring_link_payload.h"
 
 static const char* TAG = "==> SPI_AP";
 
 // Transaction completion callback function type
-typedef void (*spi_completion_cb_t)(int slave_index, esp_err_t result, link_payload_t *rx_buffer);
+typedef void (*spi_completion_cb_t)(int slave_index, esp_err_t result, ring_link_payload_t *rx_buffer);
 
 // SPI transaction structure
 typedef struct {
     int                 slave_index;
-    link_payload_t *    tx_data;
-    link_payload_t *    rx_data;
+    ring_link_payload_t *    tx_data;
+    ring_link_payload_t *    rx_data;
     size_t              length;
     spi_completion_cb_t completion_cb;
     void                *user_data;
@@ -41,7 +41,7 @@ typedef struct {
     int                 slave_index;
     esp_err_t           result;
     spi_completion_cb_t callback;
-    link_payload_t *    rx_buffer;
+    ring_link_payload_t *    rx_buffer;
 } completion_notification_t;
 
 #define NUM_BUFFERS  8
@@ -65,7 +65,7 @@ static spi_slave_config_t   slaves[SPI_NO_SLAVES];
 static spi_device_t         spi_devices[SPI_MAX_DEVICES]; // The actual 3 devices that the SPI bus support
 
 // Link payload data
-DMA_ATTR static link_payload_t buffer_pool[NUM_BUFFERS] __attribute__((aligned(4)));  // Buffers preasignados
+DMA_ATTR static ring_link_payload_t buffer_pool[NUM_BUFFERS] __attribute__((aligned(4)));  // Buffers preasignados
 
 static QueueHandle_t free_buf_queue = NULL;       // Free buffers
 static QueueHandle_t spi_rx_queue = NULL;         // RX populated buffers
@@ -81,8 +81,8 @@ static const int cs_pins[] = {5, 4, 17, 16};
 static const int intr_pins[] = {26, 12, 27, 14};
 
 // Buffers for transactions
-DMA_ATTR static uint8_t dma_tx_buf[sizeof(link_payload_t)];
-DMA_ATTR static uint8_t dma_rx_buf[sizeof(link_payload_t)];
+DMA_ATTR static uint8_t dma_tx_buf[sizeof(ring_link_payload_t)];
+DMA_ATTR static uint8_t dma_rx_buf[sizeof(ring_link_payload_t)];
 
 static void spi_deselect_all_slaves() {
     for (int i = 0; i < SPI_NO_SLAVES; i++) {
@@ -128,7 +128,7 @@ void IRAM_ATTR cs_post_cb(spi_transaction_t *t) {
             xQueueSendFromISR(completion_queue, &notification, &xHigherPriorityTaskWoken);
         }
         
-        link_payload_t *payload = (link_payload_t *) trans->spi_trans.rx_buffer;
+        ring_link_payload_t *payload = (ring_link_payload_t *) trans->spi_trans.rx_buffer;
 
         // Return transaction to pool if queue is full
         if (xQueueSendFromISR(spi_rx_queue, &payload, &xHigherPriorityTaskWoken) != pdTRUE) {
@@ -199,7 +199,7 @@ void spi_completion_task(void *pvParameters) {
     }
 }
 
-void completion_cb(int slave_id, esp_err_t result, link_payload_t *rx_buffer) {
+void completion_cb(int slave_id, esp_err_t result, ring_link_payload_t *rx_buffer) {
     if (result == ESP_OK) {
         ESP_LOGI(TAG, "Transaction completed successfully for slave %d", slave_id);
         if(rx_buffer == NULL) {
@@ -214,7 +214,7 @@ void completion_cb(int slave_id, esp_err_t result, link_payload_t *rx_buffer) {
 }
 
 // Generic transaction function
-esp_err_t spi_transaction(int slave_index, link_payload_t *tx_buffer, size_t len,
+esp_err_t spi_transaction(int slave_index, ring_link_payload_t *tx_buffer, size_t len,
                                spi_completion_cb_t completion_cb, void *user_data) {
     
     if (slave_index >= SPI_NO_SLAVES || !slaves[slave_index].initialized) {
@@ -230,7 +230,7 @@ esp_err_t spi_transaction(int slave_index, link_payload_t *tx_buffer, size_t len
     }
 
     // Prepare RX payload
-    link_payload_t* rx_buffer;
+    ring_link_payload_t* rx_buffer;
 
     // Wait for a free buffer
     if (xQueueReceive(free_buf_queue, &rx_buffer, portMAX_DELAY) != pdTRUE) {
@@ -243,8 +243,8 @@ esp_err_t spi_transaction(int slave_index, link_payload_t *tx_buffer, size_t len
         memset(dma_tx_buf, (uint8_t)slave_index, SPI_MAX_TRN_SZ);
 
     } else {
-        if (sizeof(link_payload_t) < len) {
-            ESP_LOGE(TAG, "Payload size too large: %d(Expected: %d)", len, sizeof(link_payload_t));
+        if (sizeof(ring_link_payload_t) < len) {
+            ESP_LOGE(TAG, "Payload size too large: %d(Expected: %d)", len, sizeof(ring_link_payload_t));
             return ESP_ERR_NO_MEM;
         }
 
@@ -253,7 +253,7 @@ esp_err_t spi_transaction(int slave_index, link_payload_t *tx_buffer, size_t len
 
     // Configure async transaction
     trans->slave_index   = slave_index;
-    trans->tx_data       = (link_payload_t*)dma_tx_buf;
+    trans->tx_data       = (ring_link_payload_t*)dma_tx_buf;
     trans->rx_data       = rx_buffer;
     trans->length        = len;
     trans->completion_cb = completion_cb;
@@ -281,9 +281,9 @@ esp_err_t spi_transaction(int slave_index, link_payload_t *tx_buffer, size_t len
     // Queue the transaction
     esp_err_t ret = spi_device_transmit(device_handle, &trans->spi_trans);
 
-    link_payload_t* pay = (link_payload_t*)rx_buffer;
+    ring_link_payload_t* pay = (ring_link_payload_t*)rx_buffer;
 
-    if (pay->len > sizeof(link_payload_t) && tx_buffer == NULL) {
+    if (pay->len > sizeof(ring_link_payload_t) && tx_buffer == NULL) {
         ESP_LOGE(TAG, "Failed SPI RX for slave %d", slave_index);
         
         // Cleanup on failure
@@ -549,8 +549,8 @@ esp_err_t spi_init(QueueHandle_t **rx_queue) {
     }
 
     // Init queues pointers
-    free_buf_queue = xQueueCreate(NUM_BUFFERS, sizeof(link_payload_t *));
-    spi_rx_queue = xQueueCreate(NUM_BUFFERS, sizeof(link_payload_t *));
+    free_buf_queue = xQueueCreate(NUM_BUFFERS, sizeof(ring_link_payload_t *));
+    spi_rx_queue = xQueueCreate(NUM_BUFFERS, sizeof(ring_link_payload_t *));
 
     if (free_buf_queue == NULL || spi_rx_queue == NULL) {
         ESP_LOGE(TAG, "Failed to create queue");
@@ -560,7 +560,7 @@ esp_err_t spi_init(QueueHandle_t **rx_queue) {
 
     // Init buffer pool
     for (int i = 0; i < NUM_BUFFERS; i++) {
-        link_payload_t *ptr = &buffer_pool[i];
+        ring_link_payload_t *ptr = &buffer_pool[i];
         xQueueSend(free_buf_queue, &ptr, 0);
     }
 
@@ -574,8 +574,8 @@ esp_err_t spi_transmit(void *p, size_t len) {
     if (p == NULL)
         return ESP_FAIL;
 
-    link_payload_t* tx_payload = (link_payload_t*)p;
-    link_payload_t* rx_payload;
+    ring_link_payload_t* tx_payload = (ring_link_payload_t*)p;
+    ring_link_payload_t* rx_payload;
     
     // Get the payload destination
     uint32_t dst_id = tx_payload->dst_id;
@@ -583,28 +583,17 @@ esp_err_t spi_transmit(void *p, size_t len) {
     if (dst_id == CONFIG_ID_ALL || dst_id == CONFIG_ID_ANY) {
         esp_err_t ret;
 
-            ret = spi_transaction(3, tx_payload, len, completion_cb, NULL);
+        // Go through all the slaves and transmit the payload
+        for (int i = 0; i < SPI_NO_SLAVES; i++) {
+
+            if (!slaves[i].initialized) continue; 
+
+            ret = spi_transaction(i, tx_payload, len, completion_cb, NULL);
             if (ret != ESP_OK) {
                 ESP_LOGE(TAG, "Failed to transmit payload to all");
                 return ret;
             }
-        // Go through all the slaves and transmit the payload
-        // for (int i = 0; i < SPI_NO_SLAVES; i++) {
-
-        //     if (!slaves[i].initialized) continue; 
-
-        //     // Wait for a free buffer, in case the slaves transmits something
-        //     if(xQueueReceive(free_buf_queue, &rx_payload, 0) != pdTRUE) {
-        //         ESP_LOGW(TAG, "No free DMA buffer, dropping packet");
-        //         return ESP_ERR_NO_MEM;
-        //     }
-
-        //     ret = spi_transaction(i, (uint8_t*)tx_payload,(uint8_t*)rx_payload, len, completion_cb, NULL);
-        //     if (ret != ESP_OK) {
-        //         ESP_LOGE(TAG, "Failed to transmit payload to all");
-        //         return ret;
-        //     }
-        // }
+        }
 
         return ESP_OK;
     } else if (dst_id < CONFIG_ID_CENTER) {
@@ -617,7 +606,7 @@ esp_err_t spi_transmit(void *p, size_t len) {
 }
 
 esp_err_t spi_free_rx_buffer(void *p) {
-    link_payload_t *buf = (link_payload_t*)p;
+    ring_link_payload_t *buf = (ring_link_payload_t*)p;
     xQueueSend(free_buf_queue, &buf, 0);
     return ESP_OK;
 }

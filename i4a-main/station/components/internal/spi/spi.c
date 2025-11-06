@@ -2,20 +2,20 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 
-#include "link_payload.h"
+#include "ring_link_payload.h"
 
 #define NUM_BUFFERS 8
 
 static spi_device_handle_t s_spi_device_handle = {0};
 static const char* TAG = "==> SPI_STATION";
 
-DMA_ATTR static link_payload_t buffer_pool[NUM_BUFFERS] __attribute__((aligned(4)));  // Buffers preasignados
+DMA_ATTR static ring_link_payload_t buffer_pool[NUM_BUFFERS] __attribute__((aligned(4)));  // Buffers preasignados
 static QueueHandle_t free_buf_queue = NULL;       // Buffers libres
 static QueueHandle_t spi_rx_queue = NULL;         // Mensajes recibidos
 
 // Structure to hold transaction data
 typedef struct {
-    uint8_t     data[sizeof(link_payload_t)];
+    uint8_t     data[sizeof(ring_link_payload_t)];
     size_t      length;
     uint32_t    timestamp;
 } spi_transaction_data_t;
@@ -24,20 +24,20 @@ typedef struct {
 SemaphoreHandle_t spi_trans_semaphore;
 
 // Buffers for transactions
-DMA_ATTR static uint8_t dma_tx_buf[sizeof(link_payload_t)];
+DMA_ATTR static uint8_t dma_tx_buf[sizeof(ring_link_payload_t)];
 
 /*
  * Wait for a free buffer and poll the master for new data
 */
 static void spi_polling_task(void *pvParameters) {
-    link_payload_t *payload;
+    ring_link_payload_t *payload;
 
     while (1) {
         // Esperar un buffer libre del pool
         if (xQueueReceive(free_buf_queue, &payload, portMAX_DELAY) != pdTRUE) continue;
 
         spi_slave_transaction_t t = { 0 };
-        t.length = sizeof(link_payload_t) * 8;
+        t.length = sizeof(ring_link_payload_t) * 8;
         t.rx_buffer = payload;
 
         esp_err_t ret = spi_slave_transmit(SPI_HOST_USED, &t, portMAX_DELAY);
@@ -52,7 +52,7 @@ static void spi_polling_task(void *pvParameters) {
 }
 
 void IRAM_ATTR spi_slave_post_trans_cb(spi_slave_transaction_t *trans) {
-    link_payload_t *payload = (link_payload_t *) trans->rx_buffer;
+    ring_link_payload_t *payload = (ring_link_payload_t *) trans->rx_buffer;
 
     // Signal that transaction is complete
     BaseType_t xHigherPriorityTaskWoken = pdFALSE;
@@ -127,8 +127,8 @@ esp_err_t spi_init(QueueHandle_t **rx_queue) {
     ESP_ERROR_CHECK(spi_slave_initialize(SPI_HOST_USED, &buscfg, &slvcfg, SPI_DMA_CH_AUTO));
 
     // Initialize queues
-    free_buf_queue = xQueueCreate(NUM_BUFFERS, sizeof(link_payload_t *));
-    spi_rx_queue = xQueueCreate(NUM_BUFFERS, sizeof(link_payload_t *));
+    free_buf_queue = xQueueCreate(NUM_BUFFERS, sizeof(ring_link_payload_t *));
+    spi_rx_queue = xQueueCreate(NUM_BUFFERS, sizeof(ring_link_payload_t *));
     if (free_buf_queue == NULL || spi_rx_queue == NULL) {
         ESP_LOGE(TAG, "Failed to create queue");
         return ESP_FAIL;
@@ -137,7 +137,7 @@ esp_err_t spi_init(QueueHandle_t **rx_queue) {
 
     // Initialize buffer pool
     for (int i = 0; i < NUM_BUFFERS; i++) {
-        link_payload_t *ptr = &buffer_pool[i];
+        ring_link_payload_t *ptr = &buffer_pool[i];
         xQueueSend(free_buf_queue, &ptr, 0);
     }
 
@@ -154,8 +154,8 @@ esp_err_t spi_init(QueueHandle_t **rx_queue) {
  * Triggers INTR and waits for master response before transmiting
 */
 esp_err_t spi_transmit(void *p, size_t len) {
-    link_payload_t* tx_payload = (link_payload_t*)p;
-    link_payload_t* rx_payload;
+    ring_link_payload_t* tx_payload = (ring_link_payload_t*)p;
+    ring_link_payload_t* rx_payload;
 
     esp_err_t ret;
 
@@ -167,8 +167,8 @@ esp_err_t spi_transmit(void *p, size_t len) {
     ESP_LOGD(TAG, "Pre-transmit payload - Type: 0x%02x, ID: %d, TTL: %d", 
              tx_payload->buffer_type, tx_payload->id, tx_payload->ttl);
 
-    if (sizeof(link_payload_t) > len) {
-        ESP_LOGE(TAG, "Payload size too large: %d(Expected: %d)", len, sizeof(link_payload_t));
+    if (sizeof(ring_link_payload_t) > len) {
+        ESP_LOGE(TAG, "Payload size too large: %d(Expected: %d)", len, sizeof(ring_link_payload_t));
         return ESP_ERR_NO_MEM;
     }
 
@@ -192,7 +192,7 @@ esp_err_t spi_transmit(void *p, size_t len) {
         return ESP_FAIL;
     }
 
-    link_payload_t* payload = (link_payload_t*) dma_tx_buf;
+    ring_link_payload_t* payload = (ring_link_payload_t*) dma_tx_buf;
 
     ESP_LOGI(TAG, "ACTUAL-TX: ");
     ESP_LOGI(TAG, "Size: %d", payload->len);

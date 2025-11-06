@@ -1,67 +1,115 @@
-#include <stdio.h>
-#include "esp_event.h"
-#include "esp_check.h"
+#include "esp_log.h"
+#include "lwip/esp_netif_net_stack.h"
+#include "esp_netif_net_stack.h"
+#include "ring_share/ring_share.h"
+#include "siblings/siblings.h"
+#include "channel_manager/channel_manager.h"
+#include "callbacks.h"
+#include "node.h"
 
-#include "config.h"
-#include "utils.h"
-#include "wifi.h"
-#include "link.h"
-#include "device.h"
-#include "client.h"
+const char *TAG = "main";
 
-static const char *TAG = "==> main";
+static ring_share_t rs = { 0 };
 
-#define TRANSMISSION_SIZE 16384// 32KB
-const uint8_t message[TRANSMISSION_SIZE] = { 0 };
+static uint32_t r_subnet = 0x0A000000; // 10.0.0.0
+static uint32_t r_mask   = 0xFF000000; // 255.0.0.0 (/8)
+
+static uint32_t l_subnet = 0x0A200000; // 10.32.0.0
+static uint32_t l_mask   = 0xFFE00000; // 255.224.0.0 (/11)
+
+static uint32_t c_subnet = 0x0A600000; // 10.96.0.0
+static uint32_t c_mask   = 0xFFFC0000; // 255.252.0.0 (/14)
+
+static uint8_t orientation;
+static uint8_t is_root;
+
+// Custom routing hook
+struct netif *custom_ip4_route_src_hook(const ip4_addr_t *src, const ip4_addr_t *dest) {
+    uint32_t src_ip = lwip_ntohl(ip4_addr_get_u32(src));
+    uint32_t dst_ip = lwip_ntohl(ip4_addr_get_u32(dest));
+
+    // === Case 1: Center ===
+    if (orientation == NODE_DEVICE_ORIENTATION_CENTER) {
+        if (is_root) {
+            if ((dst_ip & r_mask) == r_subnet) {
+                return (struct netif *)esp_netif_get_netif_impl(node_get_spi_netif());
+            } else {
+                return (struct netif *)esp_netif_get_netif_impl(node_get_wifi_netif());
+            }
+        } else {
+            if ((dst_ip & r_mask) != r_subnet) {
+                return (struct netif *)esp_netif_get_netif_impl(node_get_spi_netif());
+            } else {
+                return (struct netif *)esp_netif_get_netif_impl(node_get_wifi_netif());
+            }
+        }
+    }
+
+    // === Case 2: North and Root ===
+    if (orientation == NODE_DEVICE_ORIENTATION_NORTH && is_root) {
+        if (node_is_point_to_point_message(dst_ip)) {
+            return (struct netif *)esp_netif_get_netif_impl(node_get_wifi_netif());
+        }
+        if ((dst_ip & r_mask) != r_subnet) {
+            return (struct netif *)esp_netif_get_netif_impl(node_get_spi_netif());
+        } else {
+            return (struct netif *)esp_netif_get_netif_impl(node_get_wifi_netif());
+        }
+    }
+
+    // === Case 3: West and Not Root ===
+    if (orientation == NODE_DEVICE_ORIENTATION_WEST && !is_root) {
+        if (node_is_point_to_point_message(dst_ip)) {
+            return (struct netif *)esp_netif_get_netif_impl(node_get_wifi_netif());
+        }
+        if ((dst_ip & r_mask) == r_subnet) {
+            return (struct netif *)esp_netif_get_netif_impl(node_get_spi_netif());
+        } else {
+            return (struct netif *)esp_netif_get_netif_impl(node_get_wifi_netif());
+        }
+    }
+
+    // === Default ===
+    return (struct netif *)esp_netif_get_netif_impl(node_get_spi_netif());
+}
+
+static const char *DEBUG_TAG = "routing_debug";
 
 void app_main(void) {
+    ESP_LOGI(DEBUG_TAG, "Starting debug main...");
 
-    config_setup();
-    config_print();
+    node_setup();
 
-    Device device;
-    DevicePtr device_ptr = &device;
+    orientation = NODE_DEVICE_ORIENTATION_WEST;
+    is_root = 0;
 
-    const char *wifi_ssid_prefix = "AP_nodo_1";
-    const char *wifi_password = "test123456";
-    const char *device_uuid = "ESP_02";
-    uint16_t device_orientation = 2;
-    uint8_t ap_channel_to_emit = 6;
-    uint8_t ap_max_sta_connections = 4;
-    uint8_t device_is_root = 0;
-    Device_Mode mode = STATION;
+    ESP_LOGI(DEBUG_TAG, "Device orientation: %d, is_center_root: %d", orientation, is_root);
 
-    ESP_ERROR_CHECK(wifi_init());
+    siblings_t *sb = node_get_siblings_instance();
+    rs_init(&rs, sb);
+    cm_init(&rs, orientation);
 
-    ESP_ERROR_CHECK(link_init());
+    if(orientation == NODE_DEVICE_ORIENTATION_CENTER){
+        if(is_root){
+            ESP_LOGI(DEBUG_TAG, "Setting device as CENTER ROOT (AP)");
+            node_set_as_ap(r_subnet, r_mask);
+        } else {
+            ESP_LOGI(DEBUG_TAG, "Setting device as CENTER NOT ROOT (AP)");
+            node_set_as_ap(c_subnet, c_mask);
+        }
+    }
 
-    device_init(device_ptr, device_uuid, device_orientation, wifi_ssid_prefix, wifi_password, ap_channel_to_emit, ap_max_sta_connections, device_is_root, mode);
-    
-    device_start_station(device_ptr);
-    device_connect_station(device_ptr);
+    if(orientation == NODE_DEVICE_ORIENTATION_NORTH && is_root) {
+            ESP_LOGI(DEBUG_TAG, "Setting device as NON-CENTER ROOT_FORWARDER");
+        node_set_as_ap(l_subnet, l_mask);
+    }
 
-    // For speed testing
-    // clock_t transferStart, transferEnd;
+    if(orientation == NODE_DEVICE_ORIENTATION_WEST && !is_root) {
+            ESP_LOGI(DEBUG_TAG, "Setting device as NON-CENTER NON-ROOT_FORWARDER");
+        node_set_as_sta();
+    }
 
-    // uint16_t len = sizeof(message) / sizeof(message[0]);
-    // int msgs = 0;
-    // while (1) {
-
-    //     transferStart = clock();
-    //     bool success = client_send_message(message, len);
-    //     transferEnd = clock();
-
-    //     if (!success) {
-    //         ESP_LOGE("CLIENT", "Error sending message, retrying in 10 seconds...");
-    //         vTaskDelay(pdMS_TO_TICKS(10000)); // Retry after 10 seconds on failure
-    //     } else {
-    //         ESP_LOGI("CLIENT", "Transfer speed: %f KB/s", 16 / ((float)(transferEnd - transferStart)/ CLOCKS_PER_SEC));
-    //         vTaskDelay(pdMS_TO_TICKS(5000));  // Wait 5 seconds between successful sends
-    //         msgs++;
-    //     }
-    // }
-
-    while (1) {
-        vTaskDelay(pdMS_TO_TICKS(1000)); // Let background tasks run
+    while(1) {
+        vTaskDelay(pdMS_TO_TICKS(10000));
     }
 }

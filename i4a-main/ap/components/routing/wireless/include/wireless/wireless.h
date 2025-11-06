@@ -3,13 +3,6 @@
 
 #include <stdbool.h>
 #include <stdint.h>
-#include "connectivity/device.h"
-
-typedef struct wireless_t {
-    wireless_callbacks_t callbacks;
-    void *context;
-    DevicePtr device_ptr;
-} wireless_t;
 
 typedef struct wireless_callbacks {
     /**
@@ -52,6 +45,11 @@ typedef struct wireless_callbacks {
      */
     void (*on_peer_lost)(void *ctx, uint32_t network, uint32_t mask);
 } wireless_callbacks_t;
+
+typedef struct wireless {
+    wireless_callbacks_t callbacks;
+    void *context;
+} wireless_t;
 
 /**
  * Registers a set of functions to be called whenever a wireless event occurs.

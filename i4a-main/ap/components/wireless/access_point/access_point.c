@@ -1,26 +1,19 @@
-#include <lwip/netdb.h>
-#include "esp_event.h"
+#include <string.h>
 #include "esp_log.h"
 #include "esp_event.h"
-#include "esp_netif.h"
-#include "esp_system.h"
-#include "esp_mac.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/event_groups.h"
-#include "freertos/task.h"
-#include "lwip/err.h"
-#include "lwip/sockets.h"
-#include "lwip/sys.h"
-#include "nvs_flash.h"
-
+#include "lwip/ip_addr.h"
+#include "lwip/esp_netif_net_stack.h"
+#include "esp_netif_net_stack.h"
+#include "server.h"
+#include "dhcpserver/dhcpserver.h"
+#include "dhcpserver/dhcpserver_options.h"
 #include "access_point.h"
-#include "../server/server.h"
 
-#include <string.h>
+#define DEFAULT_DNS "8.8.8.8"
 
 static const char *LOGGING_TAG = "AP";
 
-void ap_init(AccessPointPtr ap, uint8_t wifi_channel, const char *wifi_ssid, const char *wifi_password, uint8_t wifi_max_sta_conn) {
+void ap_init(AccessPointPtr ap, uint8_t wifi_channel, const char *wifi_ssid, const char *wifi_password, uint8_t wifi_max_sta_conn, bool is_center) {
   // Populate the Access Point wifi_config_t 
   strcpy((char *)ap->wifi_config.ap.ssid, wifi_ssid);
   ap->wifi_config.ap.ssid_len = strlen(wifi_ssid);
@@ -32,15 +25,18 @@ void ap_init(AccessPointPtr ap, uint8_t wifi_channel, const char *wifi_ssid, con
   } else {
     ap->wifi_config.ap.authmode = WIFI_AUTH_WPA2_PSK;
   }
-  ap->wifi_config.ap.pmf_cfg.required = true;
+  ap->wifi_config.ap.pmf_cfg.required = false;
+  ap->wifi_config.ap.pmf_cfg.capable = true;
   // strcpy((char *)ap->network_cidr, network_cidr);
   esp_netif_t *netif = esp_netif_create_default_wifi_ap();
   ap->netif = netif;
-  ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
   ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap->wifi_config));
   // Register the event handler
-  ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &ap_event_handler, NULL));
+  ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &ap_event_handler, ap));
   ap->initialized = true;
+  ap->is_center = is_center;
+  ap->server_is_up = false;
+  ap->is_locked = false;
 }
 
 bool ap_is_initialized(AccessPointPtr ap) {
@@ -61,6 +57,7 @@ void ap_print_info(AccessPointPtr ap) {
 }
 
 void ap_set_channel(AccessPointPtr ap, uint8_t channel) {
+  ap->channel = channel;
   ap->wifi_config.ap.channel = channel;
   ESP_LOGI(LOGGING_TAG, "Channel set on: %u", ap->channel);
 };
@@ -96,6 +93,15 @@ void ap_set_network(AccessPointPtr ap, const char *network_cidr, const char *net
       ESP_LOGE(LOGGING_TAG, "Failed to set ip info");
       return;
   }
+
+  dhcps_offer_t dhcps_dns_value = OFFER_DNS;
+  ESP_ERROR_CHECK(esp_netif_dhcps_option(ap->netif, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &dhcps_dns_value, sizeof(dhcps_dns_value)));
+
+  esp_netif_dns_info_t dnsserver;
+  dnsserver.ip.u_addr.ip4.addr = ipaddr_addr(DEFAULT_DNS);
+  dnsserver.ip.type = ESP_IPADDR_TYPE_V4;
+  ESP_ERROR_CHECK(esp_netif_set_dns_info(ap->netif, ESP_NETIF_DNS_MAIN, &dnsserver));
+
   esp_netif_dhcps_start(ap->netif);
 };
 
@@ -119,7 +125,7 @@ void ap_restart(AccessPointPtr ap) {
 void ap_destroy_netif(AccessPointPtr ap) {
   if (ap->netif) {
     ESP_LOGW(LOGGING_TAG, "Destroying AP netif...");
-    ESP_ERROR_CHECK(esp_event_handler_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, &ap_event_handler));
+    esp_event_handler_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, &ap_event_handler);
     esp_netif_destroy_default_wifi(ap->netif);
     ap->netif = NULL;  // Prevent reuse or double free
   } else {
@@ -127,19 +133,36 @@ void ap_destroy_netif(AccessPointPtr ap) {
   }
 }
 
+void ap_lock(AccessPointPtr ap) {
+  ESP_LOGI(LOGGING_TAG, "Locking down AP (rejecting all connections)");
+  ap->is_locked = true;
+}
+
+void ap_unlock(AccessPointPtr ap) {
+  ESP_LOGI("AP", "Unlocking AP (accepting all connections)");
+  ap->is_locked = false;
+}
+
 void ap_event_handler(void *arg, esp_event_base_t event_base, int32_t event_id, void *event_data) {
+  AccessPointPtr ap = (AccessPointPtr)arg;
   if (event_base == WIFI_EVENT) {
     switch (event_id) {
 
-      case WIFI_EVENT_AP_START:
-        ESP_LOGI(LOGGING_TAG, "Access Point started");
+    case WIFI_EVENT_AP_STACONNECTED:
+      if(ap->is_locked) {
+        esp_wifi_deauth_sta(0);
+      } else if (!ap->is_center) {
         server_create();
-        break;
+        ap->server_is_up = true;
+      }
+      break;
 
-      case WIFI_EVENT_AP_STOP:
-        ESP_LOGI(LOGGING_TAG, "Access Point stopped");
+    case WIFI_EVENT_AP_STADISCONNECTED:
+      if (!ap->is_center && ap->server_is_up) {
         server_close();
-        break;
+        ap->server_is_up = false;
+      }
+      break;
 
     }
   }
