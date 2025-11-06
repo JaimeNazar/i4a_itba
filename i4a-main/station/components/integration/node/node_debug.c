@@ -54,12 +54,13 @@ static Device node_device = {
 static node_t *node_ptr = &node;
 
 static node_device_orientation_t node_get_config_orientation(void){
-  config_id_t config_bits = config_get_id();
-    if ((config_bits >> 2) == 0) {
-      return config_bits;
-  } else {
-      return NODE_DEVICE_ORIENTATION_CENTER;
-  }
+  // config_id_t config_bits = config_get_id();
+  //   if ((config_bits >> 2) == 0) {
+  //     return config_bits;
+  // } else {
+  //     return NODE_DEVICE_ORIENTATION_CENTER;
+  // }
+  return NODE_DEVICE_ORIENTATION_NORTH;
 }
 
 static void generate_uuid_from_mac(char *uuid_out, size_t len) {

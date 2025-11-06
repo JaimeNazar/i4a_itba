@@ -78,8 +78,8 @@ static const char *DEBUG_TAG = "routing_debug";
 void app_main(void) {
     node_setup();
 
-    orientation = NODE_DEVICE_ORIENTATION_CENTER;
-    is_root = 1;
+    orientation = node_get_device_orientation();
+    is_root = 0;
 
     ESP_LOGI(DEBUG_TAG, "Device orientation: %d, is_center_root: %d", orientation, is_root);
 

@@ -10,7 +10,7 @@
 
 #include "broadcast.h"
 
-#define RING_LINK_INTERNAL_MEM_TASK 8192
+#define RING_LINK_INTERNAL_MEM_TASK 8192*2
 #define RING_LINK_INTERNAL_QUEUE_SIZE 5
 
 #ifdef __cplusplus

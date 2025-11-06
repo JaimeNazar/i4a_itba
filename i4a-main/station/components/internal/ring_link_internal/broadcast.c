@@ -40,6 +40,13 @@ bool broadcast_to_siblings(const void *msg, uint16_t len)
     {
         bool result = false;
         s_broadcast_task = xTaskGetCurrentTaskHandle();
+
+        if (s_broadcast_task == NULL) {
+            ESP_LOGE(TAG, "Invalid task handle");
+            xSemaphoreGive(s_broadcast_mutex);
+            return false;
+        }
+        
         if (send_broadcast(msg, len) == ESP_OK)
         {    
             result = ulTaskNotifyTake( pdTRUE, BROADCAST_TIMEOUT_MS / portTICK_PERIOD_MS ) == pdTRUE ? true : false;
@@ -58,7 +65,12 @@ esp_err_t broadcast_handler(ring_link_payload_t *p)
     if (ring_link_payload_is_from_device(p))
     {
         ESP_LOGD(TAG, "Broadcast complete (src=%i,dest=%i,id=%i,ttl=%i).", p->src_id, p->dst_id, p->id, p->ttl);
-        xTaskNotifyGive( s_broadcast_task );
+
+        if (s_broadcast_task != NULL) { 
+            ESP_LOGE(TAG, "No broadcast task found");
+            xTaskNotifyGive( s_broadcast_task );
+        }
+
         return ESP_OK;
     }
     else
