@@ -283,22 +283,6 @@ esp_err_t spi_transaction(int slave_index, ring_link_payload_t *tx_buffer, size_
 
     ring_link_payload_t* pay = (ring_link_payload_t*)rx_buffer;
 
-    if (pay->len > sizeof(ring_link_payload_t) && tx_buffer == NULL) {
-        ESP_LOGE(TAG, "Failed SPI RX for slave %d", slave_index);
-        
-        // Cleanup on failure
-        if (xSemaphoreTake(spi_mutex, pdMS_TO_TICKS(100))) {
-            slaves[slave_index].pending_transactions--;
-            xSemaphoreGive(spi_mutex);
-        }
-        trans->in_use = false;
-        xQueueSend(free_trans_queue, &trans, 0);
-
-        xQueueSend(free_buf_queue, &rx_buffer, 0);
-        
-        return ESP_FAIL;
-    }
-
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed SPI transaction for slave %d", slave_index);
         
@@ -354,11 +338,10 @@ static void gpio_int_task(void* arg) {
             esp_err_t ret = spi_transaction(
                 slave_id,
                 NULL,
-                SPI_MAX_TRN_SZ,
+                0,
                 completion_cb,
                 NULL);
 
-            ESP_LOGI(TAG, "Transaction started for slave %d", slave_id);
         } else {
             ESP_LOGI(TAG, "Not initialized");
         }
@@ -571,6 +554,7 @@ esp_err_t spi_init(QueueHandle_t **rx_queue) {
 }
 
 esp_err_t spi_transmit(void *p, size_t len) {
+    
     if (p == NULL)
         return ESP_FAIL;
 

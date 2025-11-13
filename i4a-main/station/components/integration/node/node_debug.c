@@ -60,7 +60,7 @@ static node_device_orientation_t node_get_config_orientation(void){
   // } else {
   //     return NODE_DEVICE_ORIENTATION_CENTER;
   // }
-  return NODE_DEVICE_ORIENTATION_NORTH;
+  return NODE_DEVICE_ORIENTATION_WEST;
 }
 
 static void generate_uuid_from_mac(char *uuid_out, size_t len) {
@@ -104,11 +104,17 @@ void node_setup(void){
   ESP_ERROR_CHECK(node_init_event_queues());
   ESP_ERROR_CHECK(node_start_event_tasks());
 
+  ESP_LOGI(TAG, "Starting callbacks");
+
   node_register_wireless_callbacks(default_callbacks, NULL);
   node_register_siblings_callbacks(read_uuid, NULL);
 
+  ESP_LOGI(TAG, "Starting config");
+
   config_setup();
   config_print();
+
+  ESP_LOGI(TAG, "Starting wifi and link");
 
   ESP_ERROR_CHECK(device_wifi_init());
   ESP_ERROR_CHECK(ring_link_init());

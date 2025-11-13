@@ -45,7 +45,7 @@ static uint8_t read_config_bits(void)
          gpio_get_level(CONFIG_PIN_2));
     reset_config_pins();
 
-    return config_bits;
+    return 4;
 }
 
 // Set device config based on config_bits values
