@@ -203,7 +203,7 @@ void completion_cb(int slave_id, esp_err_t result, ring_link_payload_t *rx_buffe
     if (result == ESP_OK) {
         ESP_LOGI(TAG, "Transaction completed successfully for slave %d", slave_id);
         if(rx_buffer == NULL) {
-            ESP_LOGE(TAG, "No receive buffer provided for slave %d", slave_id);
+            ESP_LOGI(TAG, "No receive buffer provided for slave %d(We transmitted?)", slave_id);
         } else {
             // Assuming rx_buffer is a null-terminated string for demonstration
             ESP_LOGI(TAG, "Read completed for slave %d", slave_id);
@@ -240,8 +240,12 @@ esp_err_t spi_transaction(int slave_index, ring_link_payload_t *tx_buffer, size_
 
     // If there's nothing to transmit, fill with dummy data
     if (tx_buffer == NULL) {
-        memset(dma_tx_buf, (uint8_t)slave_index, SPI_MAX_TRN_SZ);
+       // memset(dma_tx_buf, (uint8_t)slave_index, SPI_MAX_TRN_SZ);
+        trans->tx_data = NULL;
+        trans->spi_trans.flags = SPI_TRANS_USE_RXDATA;
 
+        trans->length = sizeof(ring_link_payload_t);
+        trans->rx_data = rx_buffer;
     } else {
         if (sizeof(ring_link_payload_t) < len) {
             ESP_LOGE(TAG, "Payload size too large: %d(Expected: %d)", len, sizeof(ring_link_payload_t));
@@ -249,23 +253,26 @@ esp_err_t spi_transaction(int slave_index, ring_link_payload_t *tx_buffer, size_
         }
 
         memcpy(dma_tx_buf, tx_buffer, len);
+
+        trans->length = len;
+        trans->tx_data = (ring_link_payload_t*)dma_tx_buf;
+        trans->rx_data = NULL;
+        trans->spi_trans.flags = SPI_TRANS_USE_TXDATA;;
+
     }
 
     // Configure async transaction
     trans->slave_index   = slave_index;
-    trans->tx_data       = (ring_link_payload_t*)dma_tx_buf;
-    trans->rx_data       = rx_buffer;
-    trans->length        = len;
     trans->completion_cb = completion_cb;
     trans->user_data     = user_data;
     trans->in_use        = true;
 
     // Configure SPI transaction
     memset(&trans->spi_trans, 0, sizeof(spi_transaction_t));
-    trans->spi_trans.length    = len * 8;
+    trans->spi_trans.length    = trans->length * 8;
     trans->spi_trans.user      = trans;
-    trans->spi_trans.tx_buffer = dma_tx_buf;
-    trans->spi_trans.rx_buffer = rx_buffer;
+    trans->spi_trans.tx_buffer = trans->tx_data;
+    trans->spi_trans.rx_buffer = trans->rx_data;
 
     // Increment pending transaction counter
     if (xSemaphoreTake(spi_mutex, pdMS_TO_TICKS(100))) {

@@ -64,6 +64,7 @@ static void socket_read_loop(const int sock, const char *server_ip) {
     node_on_peer_lost(peer_net, peer_mask);
 }
 
+
 static void tcp_client_task(void *pvParameters) {
     (void) pvParameters;  // unused
 
@@ -72,12 +73,14 @@ static void tcp_client_task(void *pvParameters) {
 
     while (sta_is_up) {
 
+        ESP_LOGI(LOGGING_TAG, "Get network IP and mask");
         if (!get_network_address_and_mask()) {
             ESP_LOGE(LOGGING_TAG, "Failed to get network IP and mask, retrying...");
             vTaskDelay(RETRY_DELAY_MS / portTICK_PERIOD_MS);
             continue;
         }
 
+        ESP_LOGI(LOGGING_TAG, "Get gateway IP");
         if (!get_gateway_ip(gateway_ip, sizeof(gateway_ip))) {
             ESP_LOGE(LOGGING_TAG, "Failed to get gateway IP, retrying...");
             vTaskDelay(RETRY_DELAY_MS / portTICK_PERIOD_MS);
@@ -128,8 +131,13 @@ static void tcp_client_task(void *pvParameters) {
 void client_open() {
     if (!sta_is_up) {
         sta_is_up = true;
-        xTaskCreatePinnedToCore(tcp_client_task, "tcp_client", 4096, NULL, (tskIDLE_PRIORITY + 2), NULL, 1);
-        ESP_LOGI(LOGGING_TAG, "Client started");
+        BaseType_t taskCreated = xTaskCreatePinnedToCore(tcp_client_task, "tcp_client", 4096*16, NULL, (tskIDLE_PRIORITY + 2), NULL, 0);
+
+        if (taskCreated != pdPASS) {
+            ESP_LOGE(LOGGING_TAG, "Failed to create TCP client task");
+        } else {
+            ESP_LOGI(LOGGING_TAG, "TCP client task created successfully");
+        }
     } else {
         ESP_LOGW(LOGGING_TAG, "Client is already running");
     }

@@ -15,7 +15,7 @@
 #define NAT_NETWORK_NAME "Internet4All_Root"
 #define NAT_NETWORK_PASSWORD "I4A123456"
 
-#define HOUSE_NETWORK_NAME "ComNetAR2"
+#define HOUSE_NETWORK_NAME "ComNetAR_ROOT"
 
 #define UUID_LENGTH 13
 #define CENTER_STARTUP_DELAY_SECONDS 10
@@ -135,11 +135,9 @@ void node_setup(void){
 
     vTaskDelay(pdMS_TO_TICKS(CENTER_STARTUP_DELAY_SECONDS * 1000));
 
-    node_broadcast_to_siblings((uint8_t *)&msg, sizeof(msg));
-
-    // while (!node_broadcast_to_siblings((uint8_t *)&msg, sizeof(msg))) {
-    //   vTaskDelay(pdMS_TO_TICKS(100));
-    // }
+    while (!node_broadcast_to_siblings((uint8_t *)&msg, sizeof(msg))) {
+      vTaskDelay(pdMS_TO_TICKS(100));
+    }
     ESP_LOGI(TAG, "Center device UUID broadcasted: %s, Center root: %d", msg.uuid, msg.is_center_root);
 
   } else {

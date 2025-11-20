@@ -13,7 +13,7 @@ static esp_err_t process_payload(ring_link_payload_t *p)
 {
 
     // Ignore totally random sizes
-    if (p->len == 0 || p->len > sizeof(ring_link_payload_t)) { 
+    if (p == NULL || p->len == 0 || p->len > sizeof(ring_link_payload_t)) { 
         return ESP_OK;
     }
 
