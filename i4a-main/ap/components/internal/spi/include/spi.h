@@ -29,7 +29,6 @@ extern "C" {
 #define SPI_MAX_TRN_SZ      64         // Maximum transfer size in bytes
 
 #define SPI_BUFFER_SIZE CONFIG_SPI_BUFFER_SIZE
-#define SPI_QUEUE_SIZE 40
 
 #define SPI_GPIO_MOSI 23
 #define SPI_GPIO_MISO 19

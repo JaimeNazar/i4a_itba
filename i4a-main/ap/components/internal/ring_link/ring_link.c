@@ -11,6 +11,12 @@ static QueueHandle_t *esp_netif_queue;
 
 static esp_err_t process_payload(ring_link_payload_t *p)
 {
+
+    // Ignore totally random sizes
+    if (p == NULL || p->len == 0 || p->len > sizeof(ring_link_payload_t)) { 
+        return ESP_OK;
+    }
+
     QueueHandle_t *specific_queue;
 
     ESP_LOGD(TAG, "Received payload:");
@@ -54,6 +60,7 @@ static esp_err_t process_payload(ring_link_payload_t *p)
         ring_link_lowlevel_free_rx_buffer(p);
         return ESP_FAIL;
     }
+
     if (xQueueSend(*specific_queue, &p, pdMS_TO_TICKS(100)) != pdTRUE) {
         ESP_LOGW(TAG, "Queue full, payload dropped");
         ring_link_lowlevel_free_rx_buffer(p);

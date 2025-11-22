@@ -34,7 +34,7 @@
 #define SPI_MAX_TRN_SZ      64         // Maximum transfer size in bytes
 
 // Buffer size for SPI transactions
-#define SPI_BUFFER_SIZE     SPI_MAX_TRN_SZ
+#define SPI_BUFFER_SIZE SPI_MAX_TRN_SZ
 
 static const char *TAG = "SPI_SLAVE";
 

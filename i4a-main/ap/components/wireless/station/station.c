@@ -1,30 +1,44 @@
-#include <lwip/netdb.h>
-
-#include "esp_event.h"
-#include "esp_log.h"
-#include "esp_wifi.h"
-#include "esp_mac.h"
-#include "esp_netif.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/event_groups.h"
-#include "lwip/err.h"
-#include "lwip/sockets.h"
-#include "lwip/sys.h"
-#include "nvs_flash.h"
-
-#include "station.h"
 #include <string.h>
-#include "utils.c"
-#include "../client/client.h"
+#include "esp_log.h"
+#include "esp_event.h"
+#include "esp_wifi.h"
+#include "lwip/ip_addr.h"
+#include "client.h"
+#include "channel_manager/channel_manager.h"
+#include "station.h"
+
+#define UUID_LEN 12
+#define SSID_UUID_OFFSET 6
 
 #define SCAN_LIST_SIZE 10
 #define MAX_RETRIES 10
+#define RSSI_THRESHOLD -128 // Minimum RSSI (in dBm) required to consider an AP as available
 
 static const char* LOGGING_TAG = "station";
 
 static int s_retry_num = 0;
 
-void station_init(StationPtr stationPtr, const char* wifi_ssid_like, uint16_t orientation, char* device_uuid, const char* password) {
+static bool is_network_allowed(char* device_uuid, char* network_prefix, char* network_name, bool is_apsta) {
+  // Must contain the prefix
+  if (strstr(network_name, network_prefix) == NULL) {
+    return false;
+  }
+
+  // Must NOT contain the device UUID
+  if (strstr(network_name, device_uuid) != NULL) {
+    return false;
+  }
+
+  // Finish checking if it's not on APSTA mode, otherwise check to prevent redundant connections
+  if(is_apsta){
+    return strncmp(network_name + SSID_UUID_OFFSET, device_uuid, UUID_LEN) < 0;
+  } else {
+    return true;
+  }
+
+}
+
+void station_init(StationPtr stationPtr, const char* wifi_ssid_like, uint16_t orientation, char* device_uuid, const char* password, bool is_apsta) {
 
   strcpy(stationPtr->ssid_like, wifi_ssid_like);
   strcpy(stationPtr->device_uuid, device_uuid);
@@ -33,6 +47,8 @@ void station_init(StationPtr stationPtr, const char* wifi_ssid_like, uint16_t or
   stationPtr->initialized = true;
   stationPtr->state = s_inactive;
   stationPtr->ap_found = false;
+  stationPtr->is_fully_connected = false;
+  stationPtr->is_apsta = is_apsta;
 
   esp_netif_t *sta_netif = esp_netif_create_default_wifi_sta();
   assert(sta_netif);
@@ -55,10 +71,10 @@ void station_find_ap(StationPtr stationPtr) {
   uint16_t networks_to_scan = (ap_count > number) ? number : ap_count;
 
   wifi_ap_record_t *best_ap = NULL;
-  int best_rssi = -128; // Minimum possible RSSI (very weak signal)
+  int best_rssi = RSSI_THRESHOLD;
 
   for (int i = 0; i < networks_to_scan; i++) {
-    if (is_network_allowed(stationPtr->device_uuid, stationPtr->ssid_like, (char*)ap_info[i].ssid)) {
+    if (is_network_allowed(stationPtr->device_uuid, stationPtr->ssid_like, (char*)ap_info[i].ssid, stationPtr->is_apsta)) {
       ESP_LOGI(LOGGING_TAG, "Allowed SSID: %s | RSSI: %d | Channel: %d", ap_info[i].ssid, ap_info[i].rssi, ap_info[i].primary);
       if (ap_info[i].rssi > best_rssi) {
         best_ap = &ap_info[i];
@@ -85,7 +101,9 @@ static void event_handler(void* arg, esp_event_base_t event_base, int32_t event_
   if (event_base == WIFI_EVENT) {
     switch (event_id) {
       case WIFI_EVENT_STA_DISCONNECTED:
-        client_close();
+        if(stationPtr->is_fully_connected){
+          client_close();
+        }
         if (s_retry_num < MAX_RETRIES) {
           esp_wifi_connect();
           s_retry_num++;
@@ -95,6 +113,7 @@ static void event_handler(void* arg, esp_event_base_t event_base, int32_t event_
           s_retry_num = 0;
           stationPtr->ap_found = false;
           stationPtr->state = s_inactive;
+          stationPtr->is_fully_connected = false;
         }
         break;
     }
@@ -103,7 +122,28 @@ static void event_handler(void* arg, esp_event_base_t event_base, int32_t event_
   if (event_base == IP_EVENT) {
     switch (event_id) {
       case IP_EVENT_STA_GOT_IP:
-        client_open();
+        if(stationPtr->is_fully_connected) {
+          if(!stationPtr->is_apsta){
+            cm_provide_to_siblings(stationPtr->wifi_ap_found.primary);
+          }
+          client_open();
+          s_retry_num = 0;
+        } else {
+          ip_event_got_ip_t *event = (ip_event_got_ip_t*) event_data;
+          esp_netif_ip_info_t s_learned_ip_info = event->ip_info;
+          esp_netif_ip_info_t static_ip;
+
+          uint32_t subnet_base_host = ntohl(s_learned_ip_info.ip.addr & s_learned_ip_info.netmask.addr);
+
+          static_ip.gw.addr = htonl(subnet_base_host + 1);
+          static_ip.ip.addr = htonl(subnet_base_host + 2);
+          static_ip.netmask = s_learned_ip_info.netmask;
+
+          stationPtr->is_fully_connected = true;
+          esp_netif_dhcpc_stop(stationPtr->netif);
+          ESP_ERROR_CHECK(esp_netif_set_ip_info(stationPtr->netif, &static_ip));
+        }
+
         break;
     }
   }
@@ -111,7 +151,6 @@ static void event_handler(void* arg, esp_event_base_t event_base, int32_t event_
 }
 
 void station_start(StationPtr stationPtr) {
-  ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
   ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &(wifi_config_t){ 0 }));
   ESP_ERROR_CHECK(esp_wifi_start());
 }
@@ -120,6 +159,7 @@ void station_connect(StationPtr stationPtr) {
   s_retry_num = 0;
   stationPtr->state = s_active;
   ESP_LOGI(LOGGING_TAG, "Connecting to %s...", stationPtr->wifi_config.sta.ssid);
+  ESP_ERROR_CHECK(esp_netif_dhcpc_start(stationPtr->netif));
   ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &stationPtr->wifi_config));
   ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &event_handler, stationPtr));
   ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &event_handler, stationPtr));
@@ -144,8 +184,8 @@ void station_restart(StationPtr stationPtr) {
 void station_destroy_netif(StationPtr stationPtr) {
   if (stationPtr->netif) {
     ESP_LOGW(LOGGING_TAG, "Destroying STA netif...");
-    ESP_ERROR_CHECK(esp_event_handler_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, &event_handler));
-    ESP_ERROR_CHECK(esp_event_handler_unregister(IP_EVENT, IP_EVENT_STA_GOT_IP, &event_handler));
+    esp_event_handler_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, &event_handler);
+    esp_event_handler_unregister(IP_EVENT, IP_EVENT_STA_GOT_IP, &event_handler);
     esp_netif_destroy_default_wifi(stationPtr->netif);
     stationPtr->netif = NULL;  // Prevent reuse or double free
   } else {

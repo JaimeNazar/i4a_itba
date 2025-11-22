@@ -95,7 +95,7 @@ It polls its master until it recieves something.
 
 It just acts as a master, can freely transmit data to its slave when it wants to.
 
-# New star topology implmentation
+# New star topology implementation
 
 For now, the AP will not support async transmissions, only blocking. 
 The async system was dropped due to the manual CS setup, meaning that the state in which the async transmission start is undefined.
@@ -111,12 +111,9 @@ Therefore, the current max speed is around 12 Mbps.
 
 SPI files.
 
-### SPI implementation
+> **Note**: Routing shouldn't need any changes, since it's agnostic to the type of board is running in.feat: Station code refactor
+3c7a08d
+ · 
+last week
 
-#### AP
 
-Being the master, it will transmit to the stations as it pleases, with each transmission the rx buffer is also passed. For each interrupt only the rx buffer is passed, no tx buffer.
-
-#### Station
-
-Being the slave, it will follow the original i4a implementation and poll the master for rx. For transmission it will use interrupts and pass both rx and tx buffers.

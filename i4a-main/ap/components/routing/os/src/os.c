@@ -1,84 +1,80 @@
 #include "os/os.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "esp_log.h"
+#include "esp_system.h"
+#include <stdarg.h>
+#include <stdio.h>
 
-bool mutex_create(mutex_t *m) {
-    *m = xSemaphoreCreateMutex();
-    if (*m == NULL) {
-        return false;
-    }
-    return true;
+#define LOG_MESSAGE_BUFFER_SIZE 512
+
+bool mutex_create(mutex_t *m)
+{
+    if (!m) return false;
+    *m = (mutex_t)xSemaphoreCreateMutex();
+    return (*m != NULL);
 }
 
-bool mutex_lock(mutex_t *m) {
-    if (*m == NULL) {
-        return false;
-    }
-
-    if (xSemaphoreTake(*m, portMAX_DELAY) == pdTRUE) {
-        return true;
-    }
-    return false;
+bool mutex_lock(mutex_t *m)
+{
+    if (!m || *m == NULL) return false;
+    return (xSemaphoreTake((SemaphoreHandle_t)(*m), portMAX_DELAY) == pdTRUE);
 }
 
-
-bool mutex_unlock(mutex_t *m) {
-    if (*m == NULL) {
-        return false;
-    }
-
-    if (xSemaphoreGive(*m) == pdTRUE) {
-        return true;
-    }
-    return false;
+bool mutex_unlock(mutex_t *m)
+{
+    if (!m || *m == NULL) return false;
+    return (xSemaphoreGive((SemaphoreHandle_t)(*m)) == pdTRUE);
 }
 
-void mutex_destroy(mutex_t *m) {
-    if (*m != NULL) {
-        vSemaphoreDelete(*m);
-        *m = NULL;
-    }
+void mutex_destroy(mutex_t *m)
+{
+    if (!m || *m == NULL) return;
+    vSemaphoreDelete((SemaphoreHandle_t)(*m));
+    *m = NULL;
 }
 
-void os_panic(const char *fmt, ...) {
+void os_panic(const char *fmt, ...)
+{
     va_list args;
-
-    // Start the variable arguments list
     va_start(args, fmt);
 
-    // Log the panic message with ESP32's logging system
-    ESP_LOGE("PANIC", "PANIC: ");
-    esp_log_vprintf(fmt, args);  // Print the formatted log message
+    char buffer[LOG_MESSAGE_BUFFER_SIZE];
+    vsnprintf(buffer, sizeof(buffer), fmt, args);
 
-    // Clean up variable arguments
+    ESP_LOGE("PANIC", "%s", buffer);
     va_end(args);
 
-    // Optionally trigger a system reboot to recover from the panic state
-    ESP_LOGI("PANIC", "Rebooting system...");
-
-    // Reboot the ESP32
-    esp_restart();
-
 }
 
-void os_log(os_log_level_t level, const char *tag, const char *fmt, ...) {
+void os_log(os_log_level_t level, const char *tag, const char *fmt, ...)
+{
     va_list args;
     va_start(args, fmt);
 
-    // Depending on the level, log using the appropriate ESP32 function
+    char buffer[LOG_MESSAGE_BUFFER_SIZE];
+    vsnprintf(buffer, sizeof(buffer), fmt, args);
+
     switch (level) {
         case OS_LOG_LEVEL_INFO:
-            esp_log_vprintf(ESP_LOG_INFO, tag, fmt, args);
+            ESP_LOGI(tag, "%s", buffer);
             break;
         case OS_LOG_LEVEL_WARNING:
-            esp_log_vprintf(ESP_LOG_WARN, tag, fmt, args);
+            ESP_LOGW(tag, "%s", buffer);
             break;
         case OS_LOG_LEVEL_ERROR:
-            esp_log_vprintf(ESP_LOG_ERROR, tag, fmt, args);
-            break;
         case OS_LOG_LEVEL_CRITICAL:
-            esp_log_vprintf(ESP_LOG_ERROR, tag, fmt, args);
-            // Additional critical handling could be added here
+            ESP_LOGE(tag, "%s", buffer);
+            break;
+        default:
+            ESP_LOGI(tag, "%s", buffer);
             break;
     }
 
     va_end(args);
+}
+
+void os_delay_ms(uint32_t milliseconds){
+    vTaskDelay(pdMS_TO_TICKS(milliseconds));
 }

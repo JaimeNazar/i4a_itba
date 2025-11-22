@@ -6,7 +6,7 @@
 
 typedef void (*siblings_callback_t)(void *context, const uint8_t *msg, uint16_t len);
 
-typedef struct siblings_t {
+typedef struct siblings {
     siblings_callback_t callback;
     void *context;
 } siblings_t;
