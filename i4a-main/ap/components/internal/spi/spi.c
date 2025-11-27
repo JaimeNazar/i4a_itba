@@ -103,9 +103,12 @@ void cs_pre_cb(spi_transaction_t *t) {
 }
 
 void IRAM_ATTR cs_post_cb(spi_transaction_t *t) {
+    spi_trans_t *trans = (spi_trans_t*)t->user;
+        ring_link_payload_t *payload = (ring_link_payload_t *) t->rx_buffer;
+
+    ESP_EARLY_LOGI(TAG,"%s %d", "RECIEVED PAYLOAD WITH A LENGTH OF", payload->len);
     BaseType_t xHigherPriorityTaskWoken = pdFALSE;
 
-    spi_trans_t *trans = (spi_trans_t*)t->user;
     if (trans) {
         // Deselect all slaves
         spi_deselect_all_slaves();
@@ -203,10 +206,10 @@ void completion_cb(int slave_id, esp_err_t result, ring_link_payload_t *rx_buffe
     if (result == ESP_OK) {
         ESP_LOGI(TAG, "Transaction completed successfully for slave %d", slave_id);
         if(rx_buffer == NULL) {
-            ESP_LOGI(TAG, "No receive buffer provided for slave %d(We transmitted?)", slave_id);
+            ESP_LOGI(TAG, "Write complete for slave %d", slave_id);
         } else {
             // Assuming rx_buffer is a null-terminated string for demonstration
-            ESP_LOGI(TAG, "Read completed for slave %d", slave_id);
+            ESP_LOGI(TAG, "Read completed for slave %d of %d bytes", slave_id, rx_buffer->len);
         }
     } else {
         ESP_LOGE(TAG, "Transaction failed for slave %d: %s", slave_id, esp_err_to_name(result));
@@ -238,28 +241,14 @@ esp_err_t spi_transaction(int slave_index, ring_link_payload_t *tx_buffer, size_
         return ESP_ERR_NO_MEM;
     }
 
-    // If there's nothing to transmit, fill with dummy data
-    if (tx_buffer == NULL) {
-       // memset(dma_tx_buf, (uint8_t)slave_index, SPI_MAX_TRN_SZ);
-        trans->tx_data = NULL;
-        trans->spi_trans.flags = SPI_TRANS_USE_RXDATA;
-
-        trans->length = sizeof(ring_link_payload_t);
-        trans->rx_data = rx_buffer;
-    } else {
-        if (sizeof(ring_link_payload_t) < len) {
-            ESP_LOGE(TAG, "Payload size too large: %d(Expected: %d)", len, sizeof(ring_link_payload_t));
-            return ESP_ERR_NO_MEM;
-        }
-
-        memcpy(dma_tx_buf, tx_buffer, len);
-
-        trans->length = len;
-        trans->tx_data = (ring_link_payload_t*)dma_tx_buf;
-        trans->rx_data = NULL;
-        trans->spi_trans.flags = SPI_TRANS_USE_TXDATA;;
-
+    if (sizeof(ring_link_payload_t) < len) {
+        ESP_LOGE(TAG, "Payload size too large: %d(Expected: %d)", len, sizeof(ring_link_payload_t));
+        return ESP_ERR_NO_MEM;
     }
+
+    trans->length = sizeof(ring_link_payload_t);
+    trans->tx_data = tx_buffer;
+    trans->rx_data = rx_buffer;
 
     // Configure async transaction
     trans->slave_index   = slave_index;
@@ -283,12 +272,28 @@ esp_err_t spi_transaction(int slave_index, ring_link_payload_t *tx_buffer, size_
     // Get the appropriate device handle
     int device_index = slaves[slave_index].device_index;
 
+    // HOTFIX
+    if (slave_index != 3) {
+        ESP_LOGE(TAG, "Failed SPIIIIIII transaction for slave %d", slave_index);
+        
+        // Cleanup on failure
+        if (xSemaphoreTake(spi_mutex, pdMS_TO_TICKS(100))) {
+            slaves[slave_index].pending_transactions--;
+            xSemaphoreGive(spi_mutex);
+        }
+        trans->in_use = false;
+        xQueueSend(free_trans_queue, &trans, 0);
+        xQueueSend(free_buf_queue, &rx_buffer, 0);
+        return ESP_OK;
+    }
+
     spi_device_handle_t device_handle = spi_devices[device_index].handle;
     
     // Queue the transaction
     esp_err_t ret = spi_device_transmit(device_handle, &trans->spi_trans);
 
     ring_link_payload_t* pay = (ring_link_payload_t*)rx_buffer;
+        ESP_LOGE(TAG, "PAYLOAD OF %d BYTES", pay->len);
 
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed SPI transaction for slave %d", slave_index);

@@ -13,17 +13,17 @@ static esp_err_t process_payload(ring_link_payload_t *p)
 {
     QueueHandle_t *specific_queue;
 
-    ESP_LOGD(TAG, "Received payload:");
-    ESP_LOGD(TAG, "  buffer_type: 0x%02x", p->buffer_type);
-    ESP_LOGD(TAG, "  id: %d", p->id);
-    ESP_LOGD(TAG, "  src_id: %d", p->src_id);
-    ESP_LOGD(TAG, "  dst_id: %d", p->dst_id);
+    ESP_LOGI(TAG, "Received payload:");
+    ESP_LOGI(TAG, "  buffer_type: 0x%02x", p->buffer_type);
+    ESP_LOGI(TAG, "  id: %d", p->id);
+    ESP_LOGI(TAG, "  src_id: %d", p->src_id);
+    ESP_LOGI(TAG, "  dst_id: %d", p->dst_id);
     
-    ESP_LOGD(TAG, "Checks:");
-    ESP_LOGD(TAG, "  is_internal: %d (expect 0x%02x)", 
+    ESP_LOGI(TAG, "Checks:");
+    ESP_LOGI(TAG, "  is_internal: %d (expect 0x%02x)", 
              ring_link_payload_is_internal(p), 
              RING_LINK_PAYLOAD_TYPE_INTERNAL);
-    ESP_LOGD(TAG, "  is_esp_netif: %d (expect 0x%02x)", 
+    ESP_LOGI(TAG, "  is_esp_netif: %d (expect 0x%02x)", 
              ring_link_payload_is_esp_netif(p), 
              RING_LINK_PAYLOAD_TYPE_ESP_NETIF);
 
