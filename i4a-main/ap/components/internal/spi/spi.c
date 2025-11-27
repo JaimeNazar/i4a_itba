@@ -104,7 +104,7 @@ void cs_pre_cb(spi_transaction_t *t) {
 
 void IRAM_ATTR cs_post_cb(spi_transaction_t *t) {
     spi_trans_t *trans = (spi_trans_t*)t->user;
-        ring_link_payload_t *payload = (ring_link_payload_t *) t->rx_buffer;
+        ring_link_payload_t *payload = (ring_link_payload_t *) trans->spi_trans.rx_buffer;
 
     ESP_EARLY_LOGI(TAG,"%s %d", "RECIEVED PAYLOAD WITH A LENGTH OF", payload->len);
     BaseType_t xHigherPriorityTaskWoken = pdFALSE;
@@ -289,10 +289,12 @@ esp_err_t spi_transaction(int slave_index, ring_link_payload_t *tx_buffer, size_
 
     spi_device_handle_t device_handle = spi_devices[device_index].handle;
     
+    ring_link_payload_t* pay = (ring_link_payload_t*)rx_buffer;
+        ESP_LOGE(TAG, "STARTED WITH PAYLOAD OF %d BYTES", pay->len);
     // Queue the transaction
     esp_err_t ret = spi_device_transmit(device_handle, &trans->spi_trans);
 
-    ring_link_payload_t* pay = (ring_link_payload_t*)rx_buffer;
+    ring_link_payload_t* pay2 = (ring_link_payload_t*)rx_buffer;
         ESP_LOGE(TAG, "PAYLOAD OF %d BYTES", pay->len);
 
     if (ret != ESP_OK) {

@@ -71,6 +71,8 @@ static void spi_polling_task(void *pvParameters) {
             vTaskDelay(pdMS_TO_TICKS(10));  // very short pulse
             gpio_set_level(SPI_GPIO_INTR, 1);
 
+            ESP_LOGI(TAG, "INTERRUPTING MASTER FOR (ID: %d)", tx_payload->id);
+
             // Queue the transaction for the slave
             ret = spi_slave_queue_trans(SPI_HOST_USED, &t, 100 / portTICK_PERIOD_MS);
             if (ret != ESP_OK) {
@@ -78,8 +80,6 @@ static void spi_polling_task(void *pvParameters) {
                 
                 continue;
             }
-
-            ESP_LOGI(TAG, "INTERRUPTING MASTER FOR (ID: %d)", tx_payload->id);
 
             // Wait for the transaction to complete (with a reasonable timeout)
             spi_slave_transaction_t *ret_trans = NULL;
