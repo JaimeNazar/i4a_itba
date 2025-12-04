@@ -105,10 +105,6 @@ void cs_pre_cb(spi_transaction_t *t) {
 
 void IRAM_ATTR cs_post_cb(spi_transaction_t *t) {
     spi_trans_t *trans = (spi_trans_t*)t->user;
-        ring_link_payload_t *payload = (ring_link_payload_t *) trans->spi_trans.rx_buffer;
-
-    ESP_EARLY_LOGI(TAG,"%s %d", "RECIEVED PAYLOAD WITH A LENGTH OF", payload->len);
-    BaseType_t xHigherPriorityTaskWoken = pdFALSE;
 
     if (trans) {
         // Deselect all slaves
@@ -129,10 +125,12 @@ void IRAM_ATTR cs_post_cb(spi_transaction_t *t) {
                 .callback    = trans->completion_cb,
                 .rx_buffer   = trans->spi_trans.rx_buffer
             };
-            xQueueSendFromISR(completion_queue, &notification, &xHigherPriorityTaskWoken);
+            xQueueSend(completion_queue, &notification, 0);
         }
         
         ring_link_payload_t *payload = (ring_link_payload_t *) trans->spi_trans.rx_buffer;
+
+        BaseType_t xHigherPriorityTaskWoken = pdFALSE;
 
         // Return transaction to pool if queue is full
         if (xQueueSendFromISR(spi_rx_queue, &payload, &xHigherPriorityTaskWoken) != pdTRUE) {
@@ -142,8 +140,8 @@ void IRAM_ATTR cs_post_cb(spi_transaction_t *t) {
         // Return transaction to pool
         trans->in_use = false;
         xQueueSendFromISR(free_trans_queue, &trans, &xHigherPriorityTaskWoken);
+        if (xHigherPriorityTaskWoken) portYIELD_FROM_ISR();
     }
-    if (xHigherPriorityTaskWoken) portYIELD_FROM_ISR();
 }
 
 /*
@@ -291,24 +289,6 @@ esp_err_t spi_transaction(int slave_index, ring_link_payload_t *tx_buffer, size_
     
     // Get the appropriate device handle
     int device_index = slaves[slave_index].device_index;
-
-    // HOTFIX
-    if (slave_index != 0) {
-        //ESP_LOGE(TAG, "Failed SPIIIIIII transaction for slave %d", slave_index);
-        
-        // Cleanup on failure
-        if (xSemaphoreTake(spi_mutex, pdMS_TO_TICKS(100))) {
-            slaves[slave_index].pending_transactions--;
-            xSemaphoreGive(spi_mutex);
-        }
-        trans->in_use = false;
-        xQueueSend(free_trans_queue, &trans, 0);
-        xQueueSend(free_buf_queue, &rx_buffer, 0);
-
-        // Liberar bus
-        xSemaphoreGive(spi_trans_semaphore);
-        return ESP_OK;
-    }
 
     spi_device_handle_t device_handle = spi_devices[device_index].handle;
     

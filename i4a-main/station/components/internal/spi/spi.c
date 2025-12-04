@@ -63,7 +63,7 @@ static void spi_polling_task(void *pvParameters) {
 
             memcpy(dma_tx_buf, tx_payload, sizeof(ring_link_payload_t));
 
-            t.tx_buffer = tx_payload;
+            t.tx_buffer = dma_tx_buf;
 
             ring_link_payload_t *load = (ring_link_payload_t *)t.tx_buffer;
 
