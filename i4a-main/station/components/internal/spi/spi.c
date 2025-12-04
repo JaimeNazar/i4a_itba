@@ -41,6 +41,7 @@ static void spi_polling_task(void *pvParameters) {
 
         // Resetear transaccion
         memset(&t, 0, sizeof(t));
+        memset(dma_tx_buf, 0, sizeof(ring_link_payload_t));
 
         // Obtener el buffer para rx
         if (xQueueReceive(free_buf_queue, &rx_payload, 100 / portTICK_PERIOD_MS) != pdTRUE) {
@@ -62,28 +63,30 @@ static void spi_polling_task(void *pvParameters) {
 
             t.tx_buffer = dma_tx_buf;
 
-    ring_link_payload_t *load = (ring_link_payload_t *)t.tx_buffer;
+            ring_link_payload_t *load = (ring_link_payload_t *)t.tx_buffer;
 
             ESP_LOGI(TAG, "TRANSMITTING FOR (ID: %d) with a length of %d", load->id, load->len);
             
-            // Trigger SPI master with a short pulse (to signal the transaction)
-            gpio_set_level(SPI_GPIO_INTR, 0);
-            vTaskDelay(pdMS_TO_TICKS(10));  // very short pulse
-            gpio_set_level(SPI_GPIO_INTR, 1);
-
-            ESP_LOGI(TAG, "INTERRUPTING MASTER FOR (ID: %d)", tx_payload->id);
 
             // Queue the transaction for the slave
             ret = spi_slave_queue_trans(SPI_HOST_USED, &t, 100 / portTICK_PERIOD_MS);
             if (ret != ESP_OK) {
                 ESP_LOGE(TAG, "Failed to queue SPI transaction: %s", esp_err_to_name(ret));
                 
+                xQueueSend(free_buf_queue, &rx_payload, 0);
                 continue;
             }
 
+            ESP_LOGI(TAG, "INTERRUPTING MASTER FOR (ID: %d)", tx_payload->id);
+
+            // Trigger SPI master with a short pulse (to signal the transaction)
+            gpio_set_level(SPI_GPIO_INTR, 0);
+            vTaskDelay(pdMS_TO_TICKS(10));  // very short pulse
+            gpio_set_level(SPI_GPIO_INTR, 1);
+
             // Wait for the transaction to complete (with a reasonable timeout)
             spi_slave_transaction_t *ret_trans = NULL;
-            ret = spi_slave_get_trans_result(SPI_HOST_USED, &ret_trans, portMAX_DELAY);
+            ret = spi_slave_get_trans_result(SPI_HOST_USED, &ret_trans, 100 / portTICK_PERIOD_MS);
             if (ret != ESP_OK) {
                 ESP_LOGW(TAG, "SPI transaction timeout or failed: %s", esp_err_to_name(ret));
 
@@ -189,7 +192,6 @@ esp_err_t spi_init(QueueHandle_t **rx_queue) {
         .sclk_io_num    =   SPI_GPIO_SCLK,
         .quadwp_io_num      = -1,
         .quadhd_io_num      = -1,
-        .max_transfer_sz    = SPI_BUFFER_SIZE,
     };
 
     // Initialize SPI slave interface

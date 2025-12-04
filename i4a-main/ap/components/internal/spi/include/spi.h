@@ -18,7 +18,6 @@ extern "C" {
 
 // TODO: Tune the constanst for best performance
 // Other SPI configuration constants; from multiple slaves example
-#define SPI_CLOCK_SPEED_HZ  500000ULL  // 500 kHz
 #define SPI_DUTY_CYCLE      128         // 50% duty cycle
 #define SPI_MODE            0           // SPI mode 0
 #define SPI_CMD_BITS        0
@@ -26,7 +25,6 @@ extern "C" {
 #define SPI_DUMMY_BITS      0
 #define SPI_QUEUE_SIZE      10
 #define SPI_ENAPOSTRANS     10
-#define SPI_MAX_TRN_SZ      64         // Maximum transfer size in bytes
 
 #define SPI_BUFFER_SIZE CONFIG_SPI_BUFFER_SIZE
 

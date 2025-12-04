@@ -49,12 +49,13 @@ typedef struct {
 
 #define SPI_MODE            0           // SPI mode 0
 #define TRANSACTION_POOL_SIZE   20
-#define SPI_MAX_TRN_SZ      64         // Maximum transfer size in bytes
 DMA_ATTR static spi_trans_t transaction_pool[TRANSACTION_POOL_SIZE] __attribute__((aligned(4)));
 
 // SPI star system data
 static SemaphoreHandle_t spi_mutex; // Mutex for the spi bus
 static TaskHandle_t  spi_task_handle;
+
+static SemaphoreHandle_t spi_trans_semaphore;
 
 static QueueHandle_t free_trans_queue;
 static QueueHandle_t spi_work_queue;
@@ -164,10 +165,11 @@ int create_spi_device(int slave_index) {
                 .command_bits       = SPI_CMD_BITS,
                 .address_bits       = SPI_ADDRESS_BITS,
                 .dummy_bits         = SPI_DUMMY_BITS,
-                .clock_speed_hz     = SPI_CLOCK_SPEED_HZ,
+                .clock_speed_hz     = SPI_FREQ,
                 .duty_cycle_pos     = SPI_DUTY_CYCLE,
                 .mode               = SPI_MODE,
                 .spics_io_num       = -1,  // Manual CS control
+                .cs_ena_pretrans = 3,   
                 .cs_ena_posttrans   = SPI_ENAPOSTRANS,
                 .queue_size         = SPI_QUEUE_SIZE,
                 .pre_cb             = cs_pre_cb,
@@ -220,31 +222,49 @@ void completion_cb(int slave_id, esp_err_t result, ring_link_payload_t *rx_buffe
 esp_err_t spi_transaction(int slave_index, ring_link_payload_t *tx_buffer, size_t len,
                                spi_completion_cb_t completion_cb, void *user_data) {
     
+    // Esperar a mi turno para transmitir
+    xSemaphoreTake(spi_trans_semaphore, portMAX_DELAY);
+
     if (slave_index >= SPI_NO_SLAVES || !slaves[slave_index].initialized) {
         ESP_LOGE(TAG, "Invalid or uninitialized slave index %d", slave_index);
+
+        // Liberar bus
+        xSemaphoreGive(spi_trans_semaphore);
         return ESP_ERR_INVALID_ARG;
     }
     
+
+    if (sizeof(ring_link_payload_t) < len) {
+        ESP_LOGE(TAG, "Payload size too large: %d(Expected: %d)", len, sizeof(ring_link_payload_t));
+
+        // Liberar bus
+        xSemaphoreGive(spi_trans_semaphore);
+        return ESP_ERR_NO_MEM;
+    }
+
     // Get free transaction from pool
     spi_trans_t *trans;
     if (xQueueReceive(free_trans_queue, &trans, pdMS_TO_TICKS(100)) != pdTRUE) {
         ESP_LOGE(TAG, "No free transactions available");
+
+        // Liberar bus
+        xSemaphoreGive(spi_trans_semaphore);
         return ESP_ERR_NO_MEM;
     }
-
     // Prepare RX payload
     ring_link_payload_t* rx_buffer;
 
     // Wait for a free buffer
     if (xQueueReceive(free_buf_queue, &rx_buffer, portMAX_DELAY) != pdTRUE) {
         ESP_LOGW(TAG, "No free DMA buffer, dropping packet");
+
+        // Liberar bus
+        xSemaphoreGive(spi_trans_semaphore);
         return ESP_ERR_NO_MEM;
     }
 
-    if (sizeof(ring_link_payload_t) < len) {
-        ESP_LOGE(TAG, "Payload size too large: %d(Expected: %d)", len, sizeof(ring_link_payload_t));
-        return ESP_ERR_NO_MEM;
-    }
+    // Clear buffer
+    memset(rx_buffer, 0, sizeof(ring_link_payload_t));
 
     trans->length = sizeof(ring_link_payload_t);
     trans->tx_data = tx_buffer;
@@ -258,10 +278,10 @@ esp_err_t spi_transaction(int slave_index, ring_link_payload_t *tx_buffer, size_
 
     // Configure SPI transaction
     memset(&trans->spi_trans, 0, sizeof(spi_transaction_t));
-    trans->spi_trans.length    = trans->length * 8;
+    trans->spi_trans.length    = sizeof(ring_link_payload_t) * 8;
     trans->spi_trans.user      = trans;
-    trans->spi_trans.tx_buffer = trans->tx_data;
-    trans->spi_trans.rx_buffer = trans->rx_data;
+    trans->spi_trans.tx_buffer = tx_buffer;
+    trans->spi_trans.rx_buffer = rx_buffer;
 
     // Increment pending transaction counter
     if (xSemaphoreTake(spi_mutex, pdMS_TO_TICKS(100))) {
@@ -284,6 +304,9 @@ esp_err_t spi_transaction(int slave_index, ring_link_payload_t *tx_buffer, size_
         trans->in_use = false;
         xQueueSend(free_trans_queue, &trans, 0);
         xQueueSend(free_buf_queue, &rx_buffer, 0);
+
+        // Liberar bus
+        xSemaphoreGive(spi_trans_semaphore);
         return ESP_OK;
     }
 
@@ -308,8 +331,14 @@ esp_err_t spi_transaction(int slave_index, ring_link_payload_t *tx_buffer, size_
         trans->in_use = false;
         xQueueSend(free_trans_queue, &trans, 0);
         xQueueSend(free_buf_queue, &rx_buffer, 0);
+
+        // Liberar bus
+        xSemaphoreGive(spi_trans_semaphore);
         return ret;
     }
+
+    // Liberar bus
+    xSemaphoreGive(spi_trans_semaphore);
 
     return ESP_OK;
 }
@@ -433,6 +462,13 @@ esp_err_t init_transaction_system() {
         return ESP_ERR_NO_MEM;
     }
 
+    // Transactions semaphore
+    spi_trans_semaphore = xSemaphoreCreateMutex();
+    if (!spi_trans_semaphore) {
+        ESP_LOGE(TAG, "Failed to create SPI transaction mutex");
+        return ESP_ERR_NO_MEM;
+    }
+
     // Create mutex
     spi_mutex = xSemaphoreCreateMutex();
     if (!spi_mutex) {
@@ -468,7 +504,6 @@ static esp_err_t spi_init_bus() {
         .sclk_io_num        = SPI_GPIO_SCLK,
         .quadwp_io_num      = -1,
         .quadhd_io_num      = -1,
-        .max_transfer_sz    = SPI_MAX_TRN_SZ,
     };
     
     // Initialize the SPI bus
