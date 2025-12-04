@@ -12,6 +12,7 @@ static const char* TAG = "==> SPI_STATION";
 DMA_ATTR static ring_link_payload_t buffer_pool[NUM_BUFFERS] __attribute__((aligned(4)));  // Buffers preasignados
 static QueueHandle_t free_buf_queue = NULL;       // Buffers libres
 static QueueHandle_t spi_rx_queue = NULL;         // Mensajes recibidos
+static QueueHandle_t spi_tx_queue = NULL;         // Mensajes a transmitir
 
 // Structure to hold transaction data
 typedef struct {
@@ -31,51 +32,78 @@ DMA_ATTR static uint8_t dma_tx_buf[sizeof(ring_link_payload_t)];
  * Wait for a free buffer and poll the master for new data
 */
 static void spi_polling_task(void *pvParameters) {
-    ring_link_payload_t *payload;
+    ring_link_payload_t *tx_payload;
+    ring_link_payload_t *rx_payload;
+
+    spi_slave_transaction_t t = { 0 };
 
     while (1) {
-        // Esperar un buffer libre del pool
-        if (xQueueReceive(free_buf_queue, &payload, 1000 / portTICK_PERIOD_MS) != pdTRUE) {
+
+        esp_err_t ret;
+
+        // Resetear transaccion
+        memset(&t, 0, sizeof(t));
+        memset(dma_tx_buf, 0, sizeof(ring_link_payload_t));
+
+        // Obtener el buffer para rx
+        if (xQueueReceive(free_buf_queue, &rx_payload, 100 / portTICK_PERIOD_MS) != pdTRUE) {
             ESP_LOGW(TAG, "Queue is empty, retrying...");
             xSemaphoreGive(spi_tx_wait_mutex);
             continue;
         }
-
-        spi_slave_transaction_t t = { 0 };
-        t.length = sizeof(ring_link_payload_t) * 8;
-        t.rx_buffer = payload;
+            
+        // Armar transmision solo para recibir
+        t.length = SPI_BUFFER_SIZE * 8;
+        t.rx_buffer = rx_payload;
         t.tx_buffer = NULL;
-        t.flags = SPI_TRANS_USE_RXDATA; 
 
-        spi_slave_transmit(SPI_HOST_USED, &t, 1000 / portTICK_PERIOD_MS);
-        
-        xQueueSend(free_buf_queue, &payload, 0);
+        // Si hay algo para transmitir, agregarlo
+        if (xQueueReceive(spi_tx_queue, &tx_payload, 0)) {
+            esp_err_t ret;
+
+            memcpy(dma_tx_buf, tx_payload, sizeof(ring_link_payload_t));
+
+            t.tx_buffer = dma_tx_buf;
+
+            ring_link_payload_t *load = (ring_link_payload_t *)t.tx_buffer;
+
+            ESP_LOGI(TAG, "TRANSMITTING FOR (ID: %d) with a length of %d", load->id, tx_payload->len);
+            
+            ret = spi_slave_transmit(SPI_HOST_USED, &t, portMAX_DELAY);
+                    
+            if (ret != ESP_OK) {
+                xQueueSend(free_buf_queue, &rx_payload, 0);
+            }
+            continue;
+        }
+
+        // Simplemente tratar de recibit si es que no tenemos nada que transmitir
+        ret = spi_slave_transmit(SPI_HOST_USED, &t, 10 / portTICK_PERIOD_MS);
+                
+        if (ret != ESP_OK) {
+            xQueueSend(free_buf_queue, &rx_payload, 0);
+        }
+
         taskYIELD();
     }
 }
 
 void IRAM_ATTR spi_slave_post_trans_cb(spi_slave_transaction_t *trans) {
+
     ring_link_payload_t *payload = (ring_link_payload_t *) trans->rx_buffer;
 
     // Signal that transaction is complete
     BaseType_t xHigherPriorityTaskWoken = pdFALSE;
-    
-    // Si fue solo TX, no hay nada que hacer
-    if(payload == NULL) {
-        if (xHigherPriorityTaskWoken) {
-            portYIELD_FROM_ISR();
-        }
-        return ;
-    }
 
     // Si el mensaje es invalido(probablemente un TX NULL), devolver buffer
-    if (payload->len > sizeof(ring_link_payload_t) || payload->len == 0 || payload->id > 10) {
+    if (payload->len > sizeof(ring_link_payload_t) || payload->len == 0) {
         xQueueSendFromISR(free_buf_queue, &payload, &xHigherPriorityTaskWoken);
     } else if (xQueueSendFromISR(spi_rx_queue, &payload, &xHigherPriorityTaskWoken) != pdTRUE) {
         // Cola llena, descartar el mensaje (¡devolver buffer!)
         xQueueSendFromISR(free_buf_queue, &payload, &xHigherPriorityTaskWoken);
     }
 
+    if (xHigherPriorityTaskWoken) portYIELD_FROM_ISR();
 }
 
 /* 
@@ -132,7 +160,6 @@ esp_err_t spi_init(QueueHandle_t **rx_queue) {
         .sclk_io_num    =   SPI_GPIO_SCLK,
         .quadwp_io_num      = -1,
         .quadhd_io_num      = -1,
-        .max_transfer_sz    = SPI_BUFFER_SIZE,
     };
 
     // Initialize SPI slave interface
@@ -141,10 +168,13 @@ esp_err_t spi_init(QueueHandle_t **rx_queue) {
     // Initialize queues
     free_buf_queue = xQueueCreate(NUM_BUFFERS, sizeof(ring_link_payload_t *));
     spi_rx_queue = xQueueCreate(NUM_BUFFERS, sizeof(ring_link_payload_t *));
-    if (free_buf_queue == NULL || spi_rx_queue == NULL) {
+    spi_tx_queue = xQueueCreate(NUM_BUFFERS, sizeof(ring_link_payload_t *));
+
+    if (free_buf_queue == NULL || spi_rx_queue == NULL || spi_tx_queue == NULL) {
         ESP_LOGE(TAG, "Failed to create queue");
         return ESP_FAIL;
     }
+
     *rx_queue = &spi_rx_queue;
 
     // Initialize buffer pool
@@ -171,52 +201,20 @@ esp_err_t spi_transmit(void *p, size_t len) {
 
     if (!tx_payload) return ESP_ERR_INVALID_ARG; 
 
-    esp_err_t ret;
-
     if (sizeof(ring_link_payload_t) > sizeof(*tx_payload)) {
         ESP_LOGE(TAG, "Payload size too large: %d (max %d)",
                  sizeof(*tx_payload), sizeof(ring_link_payload_t));
         return ESP_ERR_NO_MEM;
     }
 
-    memcpy(dma_tx_buf, tx_payload, len);
+    // Mandar a queue para que polling task se encargue de transmitir
+    xQueueSend(spi_tx_queue, &tx_payload, 100 / portTICK_PERIOD_MS);
 
-    // Create a transaction for slave to transmit to the master
-    spi_slave_transaction_t trans = {
-        .length = len * 8,   // Set length of transaction in bits
-        .tx_buffer = dma_tx_buf,  // Buffer to send data to master
-        .rx_buffer = NULL,   // We don't recieve from master at the same time we transmit
-        .flags = SPI_TRANS_USE_TXDATA
-    };
-
-    ESP_LOGI(TAG, "TRANSMITTING FOR (ID: %d)", tx_payload->id);
-    
-    // Queue the transaction for the slave
-    ret = spi_slave_queue_trans(SPI_HOST_USED, &trans, portMAX_DELAY);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to queue SPI transaction: %s", esp_err_to_name(ret));
-        
-        return ret;
-    }
-
-    ESP_LOGI(TAG, "INTERRUPTING MASTER FOR (ID: %d)", tx_payload->id);
     // Trigger SPI master with a short pulse (to signal the transaction)
     gpio_set_level(SPI_GPIO_INTR, 0);
     vTaskDelay(pdMS_TO_TICKS(10));  // very short pulse
     gpio_set_level(SPI_GPIO_INTR, 1);
 
-    // Wait for the transaction to complete (with a reasonable timeout)
-    spi_slave_transaction_t *ret_trans = NULL;
-    ret = spi_slave_get_trans_result(SPI_HOST_USED, &ret_trans, portMAX_DELAY);
-    if (ret != ESP_OK) {
-        ESP_LOGW(TAG, "SPI transaction timeout or failed: %s", esp_err_to_name(ret));
-
-        return ret;
-    }
-
-    ESP_LOGI(TAG, "TRANSACTION COMPLETED (ID: %d)", tx_payload->id);
-
-    ESP_LOGI(TAG, "SPI transaction completed successfully (ID: %d)", tx_payload->id);
     return ESP_OK;
 }
 
