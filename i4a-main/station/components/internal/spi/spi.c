@@ -39,6 +39,8 @@ static void spi_polling_task(void *pvParameters) {
 
     while (1) {
 
+        esp_err_t ret;
+
         // Resetear transaccion
         memset(&t, 0, sizeof(t));
         memset(dma_tx_buf, 0, sizeof(ring_link_payload_t));
@@ -51,7 +53,7 @@ static void spi_polling_task(void *pvParameters) {
         }
             
         // Armar transmision solo para recibir
-        t.length = sizeof(ring_link_payload_t) * 8;
+        t.length = SPI_BUFFER_SIZE * 8;
         t.rx_buffer = rx_payload;
         t.tx_buffer = NULL;
 
@@ -61,51 +63,25 @@ static void spi_polling_task(void *pvParameters) {
 
             memcpy(dma_tx_buf, tx_payload, sizeof(ring_link_payload_t));
 
-            t.tx_buffer = dma_tx_buf;
+            t.tx_buffer = tx_payload;
 
             ring_link_payload_t *load = (ring_link_payload_t *)t.tx_buffer;
 
-            ESP_LOGI(TAG, "TRANSMITTING FOR (ID: %d) with a length of %d", load->id, load->len);
+            ESP_LOGI(TAG, "TRANSMITTING FOR (ID: %d) with a length of %d", load->id, tx_payload->len);
             
-
-            // Queue the transaction for the slave
-            ret = spi_slave_queue_trans(SPI_HOST_USED, &t, 100 / portTICK_PERIOD_MS);
+            ret = spi_slave_transmit(SPI_HOST_USED, &t, portMAX_DELAY);
+                    
             if (ret != ESP_OK) {
-                ESP_LOGE(TAG, "Failed to queue SPI transaction: %s", esp_err_to_name(ret));
+                xQueueSend(free_buf_queue, &rx_payload, 0);
+            }
+            continue;
+        }
+
+        // Simplemente tratar de recibit si es que no tenemos nada que transmitir
+        ret = spi_slave_transmit(SPI_HOST_USED, &t, 10 / portTICK_PERIOD_MS);
                 
-                xQueueSend(free_buf_queue, &rx_payload, 0);
-                continue;
-            }
-
-            ESP_LOGI(TAG, "INTERRUPTING MASTER FOR (ID: %d)", tx_payload->id);
-
-            // Trigger SPI master with a short pulse (to signal the transaction)
-            gpio_set_level(SPI_GPIO_INTR, 0);
-            vTaskDelay(pdMS_TO_TICKS(10));  // very short pulse
-            gpio_set_level(SPI_GPIO_INTR, 1);
-
-            // Wait for the transaction to complete (with a reasonable timeout)
-            spi_slave_transaction_t *ret_trans = NULL;
-            ret = spi_slave_get_trans_result(SPI_HOST_USED, &ret_trans, 100 / portTICK_PERIOD_MS);
-            if (ret != ESP_OK) {
-                ESP_LOGW(TAG, "SPI transaction timeout or failed: %s", esp_err_to_name(ret));
-
-                xQueueSend(free_buf_queue, &rx_payload, 0);
-                continue;
-            }
-
-            ESP_LOGI(TAG, "TRANSACTION COMPLETED (ID: %d)", tx_payload->id);
-
-            ESP_LOGI(TAG, "SPI transaction completed successfully (ID: %d)", tx_payload->id);
-
-        } else {
-
-            // Simplemente tratar de recibit si es que no tenemos nada que transmitir
-            esp_err_t ret = spi_slave_transmit(SPI_HOST_USED, &t, 10 / portTICK_PERIOD_MS);
-                
-            if (ret != ESP_OK) {
-                xQueueSend(free_buf_queue, &rx_payload, 0);
-            }
+        if (ret != ESP_OK) {
+            xQueueSend(free_buf_queue, &rx_payload, 0);
         }
 
         taskYIELD();
@@ -241,6 +217,11 @@ esp_err_t spi_transmit(void *p, size_t len) {
 
     // Mandar a queue para que polling task se encargue de transmitir
     xQueueSend(spi_tx_queue, &tx_payload, 100 / portTICK_PERIOD_MS);
+
+    // Trigger SPI master with a short pulse (to signal the transaction)
+    gpio_set_level(SPI_GPIO_INTR, 0);
+    vTaskDelay(pdMS_TO_TICKS(10));  // very short pulse
+    gpio_set_level(SPI_GPIO_INTR, 1);
 
     return ESP_OK;
 }

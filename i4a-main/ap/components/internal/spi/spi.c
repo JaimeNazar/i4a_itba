@@ -266,7 +266,7 @@ esp_err_t spi_transaction(int slave_index, ring_link_payload_t *tx_buffer, size_
     // Clear buffer
     memset(rx_buffer, 0, sizeof(ring_link_payload_t));
 
-    trans->length = sizeof(ring_link_payload_t);
+    trans->length = SPI_BUFFER_SIZE;
     trans->tx_data = tx_buffer;
     trans->rx_data = rx_buffer;
 
@@ -278,7 +278,7 @@ esp_err_t spi_transaction(int slave_index, ring_link_payload_t *tx_buffer, size_
 
     // Configure SPI transaction
     memset(&trans->spi_trans, 0, sizeof(spi_transaction_t));
-    trans->spi_trans.length    = sizeof(ring_link_payload_t) * 8;
+    trans->spi_trans.length    = trans->length * 8;
     trans->spi_trans.user      = trans;
     trans->spi_trans.tx_buffer = tx_buffer;
     trans->spi_trans.rx_buffer = rx_buffer;
@@ -293,8 +293,8 @@ esp_err_t spi_transaction(int slave_index, ring_link_payload_t *tx_buffer, size_
     int device_index = slaves[slave_index].device_index;
 
     // HOTFIX
-    if (slave_index != 3) {
-        ESP_LOGE(TAG, "Failed SPIIIIIII transaction for slave %d", slave_index);
+    if (slave_index != 0) {
+        //ESP_LOGE(TAG, "Failed SPIIIIIII transaction for slave %d", slave_index);
         
         // Cleanup on failure
         if (xSemaphoreTake(spi_mutex, pdMS_TO_TICKS(100))) {
@@ -313,12 +313,11 @@ esp_err_t spi_transaction(int slave_index, ring_link_payload_t *tx_buffer, size_
     spi_device_handle_t device_handle = spi_devices[device_index].handle;
     
     ring_link_payload_t* pay = (ring_link_payload_t*)rx_buffer;
-        ESP_LOGE(TAG, "STARTED WITH PAYLOAD OF %d BYTES", pay->len);
+    
     // Queue the transaction
     esp_err_t ret = spi_device_transmit(device_handle, &trans->spi_trans);
 
     ring_link_payload_t* pay2 = (ring_link_payload_t*)rx_buffer;
-        ESP_LOGE(TAG, "PAYLOAD OF %d BYTES", pay->len);
 
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed SPI transaction for slave %d", slave_index);
