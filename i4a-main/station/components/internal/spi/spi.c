@@ -91,20 +91,12 @@ static void spi_polling_task(void *pvParameters) {
 void IRAM_ATTR spi_slave_post_trans_cb(spi_slave_transaction_t *trans) {
 
     ring_link_payload_t *payload = (ring_link_payload_t *) trans->rx_buffer;
-    
+
     // Signal that transaction is complete
     BaseType_t xHigherPriorityTaskWoken = pdFALSE;
 
-    // Si fue solo TX, no hay nada que hacer
-    if(payload == NULL) {
-        if (xHigherPriorityTaskWoken) {
-            portYIELD_FROM_ISR();
-        }
-        return ;
-    }
-
     // Si el mensaje es invalido(probablemente un TX NULL), devolver buffer
-    if (payload->len > sizeof(ring_link_payload_t) || payload->len == 0 || payload->id > 11) {
+    if (payload->len > sizeof(ring_link_payload_t) || payload->len == 0) {
         xQueueSendFromISR(free_buf_queue, &payload, &xHigherPriorityTaskWoken);
     } else if (xQueueSendFromISR(spi_rx_queue, &payload, &xHigherPriorityTaskWoken) != pdTRUE) {
         // Cola llena, descartar el mensaje (¡devolver buffer!)

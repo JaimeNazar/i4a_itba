@@ -95,26 +95,25 @@ static void spi_deselect_all_slaves() {
 
 // Pre-transmission callback - select the correct CS
 void cs_pre_cb(spi_transaction_t *t) {
+
     spi_trans_t *trans = (spi_trans_t*)t->user;
     
     if (trans) {
         spi_deselect_all_slaves();                  // Set all CS pins high first (deselect all)
         select_slave(trans->slave_index);    // Then select the target slave
     }
+
 }
 
 void IRAM_ATTR cs_post_cb(spi_transaction_t *t) {
+
+    BaseType_t xHigherPriorityTaskWoken = pdFALSE;
+
     spi_trans_t *trans = (spi_trans_t*)t->user;
 
     if (trans) {
         // Deselect all slaves
         spi_deselect_all_slaves();
-        
-        // Decrement pending transaction counter
-        if (xSemaphoreTake(spi_mutex, portMAX_DELAY)) {
-            slaves[trans->slave_index].pending_transactions--;
-            xSemaphoreGive(spi_mutex);
-        }
         
         // Send completion notification
         if (trans->completion_cb) {
@@ -125,12 +124,10 @@ void IRAM_ATTR cs_post_cb(spi_transaction_t *t) {
                 .callback    = trans->completion_cb,
                 .rx_buffer   = trans->spi_trans.rx_buffer
             };
-            xQueueSend(completion_queue, &notification, 0);
+            xQueueSendFromISR(completion_queue, &notification, &xHigherPriorityTaskWoken);
         }
         
         ring_link_payload_t *payload = (ring_link_payload_t *) trans->spi_trans.rx_buffer;
-
-        BaseType_t xHigherPriorityTaskWoken = pdFALSE;
 
         // Return transaction to pool if queue is full
         if (xQueueSendFromISR(spi_rx_queue, &payload, &xHigherPriorityTaskWoken) != pdTRUE) {
@@ -139,9 +136,12 @@ void IRAM_ATTR cs_post_cb(spi_transaction_t *t) {
 
         // Return transaction to pool
         trans->in_use = false;
+
         xQueueSendFromISR(free_trans_queue, &trans, &xHigherPriorityTaskWoken);
-        if (xHigherPriorityTaskWoken) portYIELD_FROM_ISR();
+
     }
+
+    if (xHigherPriorityTaskWoken) portYIELD_FROM_ISR();
 }
 
 /*
@@ -316,6 +316,12 @@ esp_err_t spi_transaction(int slave_index, ring_link_payload_t *tx_buffer, size_
         return ret;
     }
 
+    // Decrement pending transaction counter
+    if (xSemaphoreTake(spi_mutex, portMAX_DELAY)) {
+        slaves[trans->slave_index].pending_transactions--;
+        xSemaphoreGive(spi_mutex);
+    }
+        
     // Liberar bus
     xSemaphoreGive(spi_trans_semaphore);
 
