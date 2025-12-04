@@ -89,13 +89,12 @@ static void spi_polling_task(void *pvParameters) {
 }
 
 void IRAM_ATTR spi_slave_post_trans_cb(spi_slave_transaction_t *trans) {
+
     ring_link_payload_t *payload = (ring_link_payload_t *) trans->rx_buffer;
-
-    ESP_EARLY_LOGI(TAG,"%s %d", "RECIEVED PAYLOAD WITH A LENGTH OF", payload->len);
-
+    
     // Signal that transaction is complete
     BaseType_t xHigherPriorityTaskWoken = pdFALSE;
-    
+
     // Si fue solo TX, no hay nada que hacer
     if(payload == NULL) {
         if (xHigherPriorityTaskWoken) {
@@ -112,6 +111,7 @@ void IRAM_ATTR spi_slave_post_trans_cb(spi_slave_transaction_t *trans) {
         xQueueSendFromISR(free_buf_queue, &payload, &xHigherPriorityTaskWoken);
     }
 
+    if (xHigherPriorityTaskWoken) portYIELD_FROM_ISR();
 }
 
 /* 
