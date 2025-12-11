@@ -61,7 +61,7 @@ esp_err_t ring_link_rx_netif_receive(ring_link_payload_t *p)
     // uint8_t octet2_ = (addr_ >> 16) & 0xFF; // Second octet
 
     // // Print IP address for debugging
-    // ESP_LOGD(TAG, "SRC IP: %d.%d.%d.%d", 
+    // ESP_LOGD(TAG, "SRC IP: %d.%d.%d.%d",
     //     octet1_, octet2_, (int)((addr_ >> 8) & 0xFF), (int)(addr_ & 0xFF));
 
     // // Print destination IP address
@@ -76,7 +76,7 @@ esp_err_t ring_link_rx_netif_receive(ring_link_payload_t *p)
     // uint8_t octet2 = (addr >> 16) & 0xFF; // Second octet
 
     // // Print IP address for debugging
-    // ESP_LOGD(TAG, "Destination IP: %d.%d.%d.%d", 
+    // ESP_LOGD(TAG, "Destination IP: %d.%d.%d.%d",
     //     octet1, octet2, (int)((addr >> 8) & 0xFF), (int)(addr & 0xFF));
 
     // Filter by subnet 192.170.x.x
@@ -106,7 +106,7 @@ esp_err_t ring_link_rx_netif_receive(ring_link_payload_t *p)
     q->next = NULL;
     q->len = iphdr_len;
     q->tot_len = iphdr_len;
-    
+
     //ip4_debug_print(q);
 
     // Pass pbuf to esp_netif
@@ -117,7 +117,7 @@ esp_err_t ring_link_rx_netif_receive(ring_link_payload_t *p)
     }
 
     return error;
-    }
+}
 
 static err_t output_function(struct netif *netif, struct pbuf *p, const ip4_addr_t *ipaddr)
 {
@@ -222,7 +222,7 @@ static esp_err_t ring_link_rx_driver_transmit(void *h, void *buffer, size_t len)
 static esp_err_t esp_netif_ring_link_driver_transmit(void *h, void *buffer, size_t len)
 {
     // ESP_LOGI(TAG, "ring_link_netif_driver_transmit(void *h, void *buffer, size_t len) called");
-    
+
     if (buffer==NULL) {
         ESP_LOGI(TAG, "buffer is null");
         return ESP_OK;
@@ -235,7 +235,7 @@ static esp_err_t esp_netif_ring_link_driver_transmit(void *h, void *buffer, size
         .buffer_type = RING_LINK_PAYLOAD_TYPE_ESP_NETIF,
         .len = len,
     };
-    if (len > RING_LINK_PAYLOAD_BUFFER_SIZE) {
+    if (len > RING_LINK_NETIF_MTU) {
         ESP_LOGE(TAG, "Buffer length exceeds maximum allowed size.");
         return ESP_ERR_INVALID_SIZE;
     }
@@ -269,7 +269,7 @@ static void ring_link_rx_default_action_start(void *arg, esp_event_base_t base, 
     ESP_LOGI(TAG, "Calling ring_link_rx_default_action_start");
 
     const esp_netif_ip_info_t ip_info = config_get_rx_ip_info();
-    
+
     ESP_ERROR_CHECK(esp_netif_set_ip_info(ring_link_rx_netif, &ip_info));
 
     uint8_t mac[6] = {0x00, 0x11, 0x22, 0x33, 0x44, 0x55};

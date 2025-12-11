@@ -5,8 +5,10 @@
 #include "lwip/esp_netif_net_stack.h"
 #include "esp_netif_net_stack.h"
 #include "server.h"
+#include "traffic.h"
 #include "dhcpserver/dhcpserver.h"
 #include "dhcpserver/dhcpserver_options.h"
+#include "info_manager/info_manager.h"
 #include "access_point.h"
 
 #define DEFAULT_DNS "8.8.8.8"
@@ -33,6 +35,11 @@ void ap_init(AccessPointPtr ap, uint8_t wifi_channel, const char *wifi_ssid, con
   ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap->wifi_config));
   // Register the event handler
   ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &ap_event_handler, ap));
+  // Start traffic monitoring
+  node_traffic_start(ap->netif);
+  strcpy(ap->ssid, wifi_ssid);
+  strcpy(ap->password, wifi_password);
+  ap->channel = wifi_channel;
   ap->initialized = true;
   ap->is_center = is_center;
   ap->server_is_up = false;
@@ -97,10 +104,10 @@ void ap_set_network(AccessPointPtr ap, const char *network_cidr, const char *net
   dhcps_offer_t dhcps_dns_value = OFFER_DNS;
   ESP_ERROR_CHECK(esp_netif_dhcps_option(ap->netif, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &dhcps_dns_value, sizeof(dhcps_dns_value)));
 
-  esp_netif_dns_info_t dnsserver;
-  dnsserver.ip.u_addr.ip4.addr = ipaddr_addr(DEFAULT_DNS);
-  dnsserver.ip.type = ESP_IPADDR_TYPE_V4;
-  ESP_ERROR_CHECK(esp_netif_set_dns_info(ap->netif, ESP_NETIF_DNS_MAIN, &dnsserver));
+  esp_netif_dns_info_t dns_main;
+  dns_main.ip.u_addr.ip4.addr = ipaddr_addr(DEFAULT_DNS);
+  dns_main.ip.type = ESP_IPADDR_TYPE_V4;
+  ESP_ERROR_CHECK(esp_netif_set_dns_info(ap->netif, ESP_NETIF_DNS_MAIN, &dns_main));
 
   esp_netif_dhcps_start(ap->netif);
 };
@@ -125,6 +132,7 @@ void ap_restart(AccessPointPtr ap) {
 void ap_destroy_netif(AccessPointPtr ap) {
   if (ap->netif) {
     ESP_LOGW(LOGGING_TAG, "Destroying AP netif...");
+    node_traffic_stop(ap->netif);
     esp_event_handler_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, &ap_event_handler);
     esp_netif_destroy_default_wifi(ap->netif);
     ap->netif = NULL;  // Prevent reuse or double free
@@ -148,22 +156,31 @@ void ap_event_handler(void *arg, esp_event_base_t event_base, int32_t event_id, 
   if (event_base == WIFI_EVENT) {
     switch (event_id) {
 
-    case WIFI_EVENT_AP_STACONNECTED:
-      if(ap->is_locked) {
-        esp_wifi_deauth_sta(0);
-      } else if (!ap->is_center) {
-        server_create();
-        ap->server_is_up = true;
-      }
-      break;
+      case WIFI_EVENT_AP_START:
+        if (ap->is_center) {
+          im_http_client_start();
+        }
+        break;
 
-    case WIFI_EVENT_AP_STADISCONNECTED:
-      if (!ap->is_center && ap->server_is_up) {
-        server_close();
-        ap->server_is_up = false;
-      }
-      break;
+      case WIFI_EVENT_AP_STACONNECTED:
+        if(ap->is_locked) {
+          esp_wifi_deauth_sta(0);
+        } else if (!ap->is_center && !ap->server_is_up) {
+          server_create();
+          ap->server_is_up = true;
+        }
+
+        break;
+
+      case WIFI_EVENT_AP_STADISCONNECTED:
+        if (ap->server_is_up) {
+          server_close();
+          ap->server_is_up = false;
+        }
+        break;
 
     }
   }
 }
+
+

@@ -1,11 +1,13 @@
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
+#include "esp_random.h"
 #include "esp_wifi.h"
 #include "nvs_flash.h"
 #include "esp_log.h"
 #include "client.h"
 #include "server.h"
+#include "task_config.h"
 #include "device.h"
 
 static const char *LOGGING_TAG = "device";
@@ -177,23 +179,24 @@ static void device_connect_station_task(void* arg) {
     if(!skip_station_connect){
     // If station is disconnected, start scanning for APs
       if (!station_is_active(device_ptr->station_ptr)) {
-        ESP_LOGI(LOGGING_TAG, "Wi-Fi not connected. Scanning for available networks...");
-
-        if(device_ptr->mode == AP_STATION && device_ptr->access_point_ptr->is_locked) {
-          ap_unlock(device_ptr->access_point_ptr);
+        // Lock AP before scanning on AP+STA mode
+        if(device_ptr->mode == AP_STATION && !device_ptr->access_point_ptr->is_locked) {
+          ap_lock(device_ptr->access_point_ptr);
         }
+        
+        ESP_LOGI(LOGGING_TAG, "Wi-Fi not connected. Scanning for available networks...");
         
         station_find_ap(device_ptr->station_ptr);
         if (station_found_ap(device_ptr->station_ptr)) {
           ESP_LOGI(LOGGING_TAG, "Wi-Fi found! Attempting to connect.");
-  
-          if(device_ptr->mode == AP_STATION && !device_ptr->access_point_ptr->is_locked) {
-            ap_lock(device_ptr->access_point_ptr);
-          }
-          
           station_connect(device_ptr->station_ptr);
         } else {
           ESP_LOGE(LOGGING_TAG, "No Wi-Fi found. Re-scanning in 10 seconds.");
+          // Unlock AP before next scan loop on AP+STA mode
+          if(device_ptr->mode == AP_STATION && device_ptr->access_point_ptr->is_locked) {
+            ap_unlock(device_ptr->access_point_ptr);
+            vTaskDelay(pdMS_TO_TICKS(10000 + esp_random() % 10000)); // Wait a random delay to avoid sync issues with different nodes
+          }
         }
       } 
     }
@@ -208,7 +211,9 @@ static void device_connect_station_task(void* arg) {
 
 void device_connect_station(DevicePtr device_ptr) {
   is_on_connect_loop = true;
-  xTaskCreatePinnedToCore(device_connect_station_task, "device_connect_station_task", 4096, device_ptr, (tskIDLE_PRIORITY + 2), NULL, 1);
+  xTaskCreatePinnedToCore(device_connect_station_task, "device_connect_station_task",
+                          TASK_DEVICE_STACK, device_ptr, TASK_DEVICE_PRIORITY,
+                          NULL, TASK_DEVICE_CORE);
 }
 
 void device_disconnect_station(DevicePtr device_ptr) {
@@ -266,3 +271,102 @@ bool device_send_wireless_message(DevicePtr device_ptr, const uint8_t *msg, uint
 
   return false;
 }
+
+// Device RSSI
+int8_t device_get_rssi(DevicePtr device_ptr) {
+    if (device_ptr->mode == AP) {
+        wifi_sta_list_t list;
+        esp_err_t err = esp_wifi_ap_get_sta_list(&list);
+
+        if (err == ESP_OK && list.num > 0) {
+            return list.sta[0].rssi;
+        } else {
+          return -127;
+        }
+    }
+
+    if (device_ptr->mode == STATION) {
+        wifi_ap_record_t ap_info = {};
+        esp_err_t err = esp_wifi_sta_get_ap_info(&ap_info);
+
+        if (err == ESP_OK) {
+            return ap_info.rssi;
+        }  else {
+          return -127;
+        }
+    }
+
+    if (device_ptr->mode == AP_STATION) {
+        if (device_ptr->station_ptr->ap_found) {
+          wifi_ap_record_t ap_info = {};
+          esp_err_t err = esp_wifi_sta_get_ap_info(&ap_info);
+  
+          if (err == ESP_OK) {
+              return ap_info.rssi;
+          }  else {
+            return -127;
+          }
+        } else {
+          wifi_sta_list_t list;
+          esp_err_t err = esp_wifi_ap_get_sta_list(&list);
+  
+          if (err == ESP_OK && list.num > 0) {
+              return list.sta[0].rssi;
+          } else {
+            return -127;
+          }
+        }
+    }
+
+    return -127;
+}
+
+const char *device_get_link_name(DevicePtr device_ptr) {
+  if (device_ptr->mode == STATION || device_ptr->mode == AP_STATION)
+    if (device_ptr->station_ptr->ap_found) {
+          return (const char*)device_ptr->station_ptr->wifi_ap_found.ssid;
+    }
+
+  if (device_ptr->mode == AP || device_ptr->mode == AP_STATION) {
+      if (device_ptr->access_point_ptr->initialized) {
+          return device_ptr->access_point_ptr->ssid;
+      }
+  }
+
+  return "N/A";
+}
+
+uint8_t device_get_channel(DevicePtr device_ptr) {
+    if (device_ptr->mode == STATION || device_ptr->mode == AP_STATION) {
+        if (device_ptr->station_ptr->ap_found) {
+            return device_ptr->station_ptr->wifi_ap_found.primary;
+        }
+    }
+
+    if (device_ptr->mode == AP || device_ptr->mode == AP_STATION) {
+        if (device_ptr->access_point_ptr->initialized) {
+            return device_ptr->access_point_ptr->channel;
+        }
+    }
+  
+    return 0;
+}
+
+void device_set_max_tx_power(DevicePtr device_ptr, int8_t power) {
+    if (device_ptr->mode == NAN) {
+        ESP_LOGW(LOGGING_TAG, "Cannot set TX power: device not initialized");
+        return;
+    }
+
+    // Clamp to valid range
+    if (power < 8) power = 8;
+    if (power > 84) power = 84;
+
+    ESP_ERROR_CHECK(esp_wifi_set_max_tx_power(power));
+
+    // Convert to real dBm
+    float real_dbm = power * 0.25f;
+    ESP_LOGI(LOGGING_TAG, "Wi-Fi max TX power set to %.2f dBm", real_dbm);
+}
+
+

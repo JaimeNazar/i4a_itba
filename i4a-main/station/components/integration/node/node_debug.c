@@ -60,7 +60,7 @@ static node_device_orientation_t node_get_config_orientation(void){
   // } else {
   //     return NODE_DEVICE_ORIENTATION_CENTER;
   // }
-  return NODE_DEVICE_ORIENTATION_NORTH;
+  return NODE_DEVICE_ORIENTATION_WEST;
 }
 
 static void generate_uuid_from_mac(char *uuid_out, size_t len) {

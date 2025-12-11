@@ -109,7 +109,7 @@ static esp_err_t esp_netif_ring_link_driver_transmit(void *h, void *buffer, size
         .buffer_type = RING_LINK_PAYLOAD_TYPE_ESP_NETIF,
         .len = len,
     };
-    if (len > RING_LINK_PAYLOAD_BUFFER_SIZE) {
+    if (len > RING_LINK_NETIF_MTU) {
         ESP_LOGE(TAG, "Buffer length exceeds maximum allowed size.");
         return ESP_ERR_INVALID_SIZE;
     }
@@ -172,15 +172,10 @@ static void ring_link_tx_default_action_start(void *arg, esp_event_base_t base, 
     ESP_LOGI(TAG, "Calling ring_link_tx_default_action_start");
     const esp_netif_ip_info_t ip_info = config_get_tx_ip_info();
 
-    ESP_LOGI(TAG, "     set_ip_into");
     ESP_ERROR_CHECK(esp_netif_set_ip_info(ring_link_tx_netif, &ip_info));
 
-    ESP_LOGI(TAG, "     set_action_start");
     esp_netif_action_start(ring_link_tx_netif, base, event_id, data);
-
-    ESP_LOGI(TAG, "     set_default_netif");
     ESP_ERROR_CHECK(esp_netif_set_default_netif(ring_link_tx_netif));
-    ESP_LOGI(TAG, "DONE ring_link_tx_default_action_start");
 }
 
 esp_err_t ring_link_tx_netif_init(void)

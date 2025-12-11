@@ -1,6 +1,6 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
-
+#include "task_config.h"
 #include "ring_link.h"
 
 static const char *TAG = "==> ring_link";
@@ -11,19 +11,20 @@ static QueueHandle_t *esp_netif_queue;
 
 static esp_err_t process_payload(ring_link_payload_t *p)
 {
-
-    // Ignore totally random sizes
-    if (p == NULL || p->len == 0 || p->len > sizeof(ring_link_payload_t)) { 
-        return ESP_OK;
-    }
-
     QueueHandle_t *specific_queue;
 
-    ESP_LOGI(TAG, "Received payload:");
-    ESP_LOGI(TAG, "  buffer_type: 0x%02x", p->buffer_type);
-    ESP_LOGI(TAG, "  id: %d", p->id);
-    ESP_LOGI(TAG, "  src_id: %d", p->src_id);
-    ESP_LOGI(TAG, "  dst_id: %d", p->dst_id);
+    uint32_t expected = ring_link_compute_crc32(p);
+    if (expected != p->crc32) {
+        ESP_LOGE(TAG, "CRC32 mismatch, dropping.");
+        ring_link_lowlevel_free_rx_buffer(p);
+        return ESP_FAIL;
+    }
+
+    ESP_LOGD(TAG, "Received payload:");
+    ESP_LOGD(TAG, "  buffer_type: 0x%02x", p->buffer_type);
+    ESP_LOGD(TAG, "  id: %d", p->id);
+    ESP_LOGD(TAG, "  src_id: %d", p->src_id);
+    ESP_LOGD(TAG, "  dst_id: %d", p->dst_id);
     
     ESP_LOGD(TAG, "Checks:");
     ESP_LOGD(TAG, "  is_internal: %d (expect 0x%02x)", 
@@ -60,7 +61,6 @@ static esp_err_t process_payload(ring_link_payload_t *p)
         ring_link_lowlevel_free_rx_buffer(p);
         return ESP_FAIL;
     }
-
     if (xQueueSend(*specific_queue, &p, pdMS_TO_TICKS(100)) != pdTRUE) {
         ESP_LOGW(TAG, "Queue full, payload dropped");
         ring_link_lowlevel_free_rx_buffer(p);
@@ -102,11 +102,11 @@ esp_err_t ring_link_init(void)
     BaseType_t ret = xTaskCreatePinnedToCore(
         ring_link_process_task,
         "ring_link_process",
-        RING_LINK_NETIF_MEM_TASK,
+        TASK_RING_LINK_STACK,
         NULL,
-        (tskIDLE_PRIORITY + 4),
+        TASK_RING_LINK_PRIORITY,
         NULL,
-        1
+        TASK_RING_LINK_CORE
     );
     if (ret != pdTRUE) {
         ESP_LOGE(TAG, "Failed to create process task");
@@ -115,3 +115,4 @@ esp_err_t ring_link_init(void)
     
     return ESP_OK;
 }
+

@@ -67,8 +67,6 @@ static void spi_polling_task(void *pvParameters) {
 
             ring_link_payload_t *load = (ring_link_payload_t *)t.tx_buffer;
 
-            ESP_LOGI(TAG, "TRANSMITTING FOR (ID: %d) with a length of %d", load->id, tx_payload->len);
-            
             ret = spi_slave_transmit(SPI_HOST_USED, &t, portMAX_DELAY);
                     
             if (ret != ESP_OK) {
@@ -89,21 +87,26 @@ static void spi_polling_task(void *pvParameters) {
 }
 
 void IRAM_ATTR spi_slave_post_trans_cb(spi_slave_transaction_t *trans) {
-
     ring_link_payload_t *payload = (ring_link_payload_t *) trans->rx_buffer;
 
     // Signal that transaction is complete
     BaseType_t xHigherPriorityTaskWoken = pdFALSE;
 
-    // Si el mensaje es invalido(probablemente un TX NULL), devolver buffer
-    if (payload->len > sizeof(ring_link_payload_t) || payload->len == 0) {
-        xQueueSendFromISR(free_buf_queue, &payload, &xHigherPriorityTaskWoken);
+    // Si el mensaje es invalido (probablemente un TX NULL), devolver buffer
+    if (payload == NULL || payload->len > sizeof(ring_link_payload_t) || payload->len == 0) {
+        // If the payload is invalid, return the buffer to the free buffer queue
+        if (payload != NULL)
+            xQueueSendFromISR(free_buf_queue, &payload, &xHigherPriorityTaskWoken);
+
     } else if (xQueueSendFromISR(spi_rx_queue, &payload, &xHigherPriorityTaskWoken) != pdTRUE) {
-        // Cola llena, descartar el mensaje (¡devolver buffer!)
+        // If the RX queue is full, discard the message and return the buffer
         xQueueSendFromISR(free_buf_queue, &payload, &xHigherPriorityTaskWoken);
     }
 
-    if (xHigherPriorityTaskWoken) portYIELD_FROM_ISR();
+    // If a higher priority task was woken, trigger a context switch
+    if (xHigherPriorityTaskWoken) {
+        portYIELD_FROM_ISR();
+    }
 }
 
 /* 

@@ -248,3 +248,5 @@ void rt_on_tick(routing_t *self, uint32_t dt_ms) {
 void rt_destroy(routing_t *self) {
     mutex_destroy(self->node_state.m_lock);
 }
+
+

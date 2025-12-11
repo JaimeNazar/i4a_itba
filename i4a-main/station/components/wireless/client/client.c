@@ -4,6 +4,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "callbacks.h"
+#include "task_config.h"
 #include "client.h"
 
 #define SERVER_PORT 3999
@@ -64,7 +65,6 @@ static void socket_read_loop(const int sock, const char *server_ip) {
     node_on_peer_lost(peer_net, peer_mask);
 }
 
-
 static void tcp_client_task(void *pvParameters) {
     (void) pvParameters;  // unused
 
@@ -73,14 +73,12 @@ static void tcp_client_task(void *pvParameters) {
 
     while (sta_is_up) {
 
-        ESP_LOGI(LOGGING_TAG, "Get network IP and mask");
         if (!get_network_address_and_mask()) {
             ESP_LOGE(LOGGING_TAG, "Failed to get network IP and mask, retrying...");
             vTaskDelay(RETRY_DELAY_MS / portTICK_PERIOD_MS);
             continue;
         }
 
-        ESP_LOGI(LOGGING_TAG, "Get gateway IP");
         if (!get_gateway_ip(gateway_ip, sizeof(gateway_ip))) {
             ESP_LOGE(LOGGING_TAG, "Failed to get gateway IP, retrying...");
             vTaskDelay(RETRY_DELAY_MS / portTICK_PERIOD_MS);
@@ -131,13 +129,10 @@ static void tcp_client_task(void *pvParameters) {
 void client_open() {
     if (!sta_is_up) {
         sta_is_up = true;
-        BaseType_t taskCreated = xTaskCreatePinnedToCore(tcp_client_task, "tcp_client", 4096*16, NULL, (tskIDLE_PRIORITY + 2), NULL, 0);
-
-        if (taskCreated != pdPASS) {
-            ESP_LOGE(LOGGING_TAG, "Failed to create TCP client task");
-        } else {
-            ESP_LOGI(LOGGING_TAG, "TCP client task created successfully");
-        }
+        xTaskCreatePinnedToCore(tcp_client_task, "tcp_client",
+                                TASK_CLIENT_STACK, NULL, TASK_CLIENT_PRIORITY,
+                                NULL, TASK_CLIENT_CORE);
+        ESP_LOGI(LOGGING_TAG, "Client started");
     } else {
         ESP_LOGW(LOGGING_TAG, "Client is already running");
     }
@@ -171,3 +166,11 @@ bool client_send_message(const uint8_t *msg, uint16_t len) {
         return false;
     }
 }
+
+
+
+
+
+
+
+
