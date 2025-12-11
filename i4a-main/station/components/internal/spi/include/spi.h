@@ -58,4 +58,3 @@ esp_err_t spi_free_rx_buffer(void *p);
 #ifdef __cplusplus
 }
 #endif
-

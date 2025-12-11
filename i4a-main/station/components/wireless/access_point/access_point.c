@@ -158,7 +158,7 @@ void ap_event_handler(void *arg, esp_event_base_t event_base, int32_t event_id, 
 
       case WIFI_EVENT_AP_START:
         if (ap->is_center) {
-          im_http_client_start();
+          //im_http_client_start();
         }
         break;
 

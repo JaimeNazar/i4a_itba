@@ -135,12 +135,14 @@ void IRAM_ATTR cs_post_cb(spi_transaction_t *t) {
         // Reuse received payload buffer
         ring_link_payload_t *payload = (ring_link_payload_t *) trans->spi_trans.rx_buffer;
 
-        // Try to send received data to RX queue, handle full queue gracefully
-        if (xQueueSendFromISR(spi_rx_queue, &payload, &xHigherPriorityTaskWoken) != pdTRUE) {
-            // If RX queue is full, push to free buffer queue for future use
-            xQueueSendFromISR(free_buf_queue, &payload, &xHigherPriorityTaskWoken);
+        if (payload != NULL) {
+            // Try to send received data to RX queue, handle full queue gracefully
+            if (xQueueSendFromISR(spi_rx_queue, &payload, &xHigherPriorityTaskWoken) != pdTRUE) {
+                // If RX queue is full, push to free buffer queue for future use
+                xQueueSendFromISR(free_buf_queue, &payload, &xHigherPriorityTaskWoken);
+            }
         }
-
+        
         // Clean up and mark the transaction as free for reuse
         trans->in_use = false;
 
