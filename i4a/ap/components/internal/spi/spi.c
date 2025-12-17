@@ -6,14 +6,14 @@
 
 static const char* TAG = "==> SPI_AP";
 
-// Buffers for transactions
+// Buffers DMA-safe para transmisiones
 DMA_ATTR static uint8_t dma_tx_buf[sizeof(ring_link_payload_t)];
 static QueueHandle_t spi_tx_queue = NULL;         // Mensajes a transmitir
 
-// Transaction completion callback function type
+// Funcion callback para fin de transmision(usado para debuggear)
 typedef void (*spi_completion_cb_t)(int slave_index, esp_err_t result, ring_link_payload_t *rx_buffer);
 
-// SPI transaction structure
+// Transaccion SPI
 typedef struct {
     int                 slave_index;
     ring_link_payload_t *    tx_data;
@@ -25,22 +25,22 @@ typedef struct {
     bool                in_use;
 } spi_trans_t;
 
-// SPI slave configuration
+// Configuracion SPI para cada slave(se virtualizan 4, en realidad el bus solo soporta 3)
 typedef struct {
     int         cs_pin;
     int         intr_pin;
-    int         device_index;           // Which of the 3 SPI devices this slave uses
+    int         device_index;           // Cual de los 3 slave reales esta usando este slave virtual
     int         pending_transactions;
     bool        initialized;
 } spi_slave_config_t;
 
-// SPI device handle mapping
+// Representacion del slave virtual
 typedef struct {
     spi_device_handle_t handle;
     bool                in_use;
 } spi_device_t;
 
-// Completion notification structure
+// Notificacion de transmision completada
 typedef struct {
     int                 slave_index;
     esp_err_t           result;
@@ -49,45 +49,39 @@ typedef struct {
 } completion_notification_t;
 
 #define NUM_BUFFERS  20
-#define SPI_WORK_QUEUE_LEN 10
 
 #define SPI_MODE            0           // SPI mode 0
 #define TRANSACTION_POOL_SIZE   20
+
+// Pool de buffers DMA-safe
 DMA_ATTR static spi_trans_t transaction_pool[TRANSACTION_POOL_SIZE] __attribute__((aligned(4)));
 
-// SPI star system data
-static SemaphoreHandle_t spi_mutex; // Mutex for the spi bus
+static SemaphoreHandle_t spi_mutex; // Mutex del bus SPI
 static TaskHandle_t  spi_task_handle;
 
 static SemaphoreHandle_t spi_trans_semaphore;
 
 static QueueHandle_t free_trans_queue;
-static QueueHandle_t spi_work_queue;
-static QueueHandle_t completion_queue;
-static QueueHandle_t gpio_evt_queue;
+static QueueHandle_t completion_queue;  // Cola de transmisiones completadas
+static QueueHandle_t gpio_evt_queue;    // Cola de solicitudes de transmision
 
 static spi_slave_config_t   slaves[SPI_NO_SLAVES];
-static spi_device_t         spi_devices[SPI_MAX_DEVICES]; // The actual 3 devices that the SPI bus support
+static spi_device_t         spi_devices[SPI_MAX_DEVICES]; // Slaves reales que hay en el bus
 
-// Link payload data
 DMA_ATTR static ring_link_payload_t buffer_pool[NUM_BUFFERS] __attribute__((aligned(4)));  // Buffers preasignados
 
-static QueueHandle_t free_buf_queue = NULL;       // Free buffers
-static QueueHandle_t spi_rx_queue = NULL;         // RX populated buffers
+static QueueHandle_t free_buf_queue = NULL;       // Buffers disponibles para almacenar transmisiones de los slave
+static QueueHandle_t spi_rx_queue = NULL;         // Buffer RX procesado en ring_link
 
-// Manual CS control functions
+// Control manual de los CS
 #define select_slave(slave_index)     gpio_set_level(slaves[slave_index].cs_pin, 0)
 #define deselect_slave(slave_index)   gpio_set_level(slaves[slave_index].cs_pin, 1)
 
-// CS pins for multiple slaves, N=0, S, E, W.
+// Pins CS de cada slave, N=0, S, E, W.
 static const int cs_pins[] = {5, 4, 17, 16};
 
-// INT pins for multiple slaves, N=0, S, E, W.
+// Pins de interrupcion de cada slave, N=0, S, E, W.
 static const int intr_pins[] = {26, 12, 27, 14};
-
-// Buffers for transactions
-DMA_ATTR static uint8_t dma_tx_buf[sizeof(ring_link_payload_t)];
-DMA_ATTR static uint8_t dma_rx_buf[sizeof(ring_link_payload_t)];
 
 static void spi_deselect_all_slaves() {
     for (int i = 0; i < SPI_NO_SLAVES; i++) {
@@ -97,27 +91,31 @@ static void spi_deselect_all_slaves() {
     }
 }
 
-// Pre-transmission callback - select the correct CS
+/*
+ * Antes de transmitir deseleccionar cualquier slave que haya quedado y seleccionar el requerido
+ * Manualmente activa el CS
+*/
 void IRAM_ATTR cs_pre_cb(spi_transaction_t *t) {
     spi_trans_t *trans = (spi_trans_t*)t->user;
 
     if (trans) {
-        // Ensure all CS pins are deselected
-        spi_deselect_all_slaves();  // Be cautious if this is too complex for ISR
-        select_slave(trans->slave_index);  // Select the correct slave for transmission
+        spi_deselect_all_slaves();
+        select_slave(trans->slave_index);  // Seleccionar slave para la transmision()
     }
 }
 
-// Post-transmission callback - called in ISR context
+/*
+ * Si se recibio algo, mandar a la cola RX para ser procesado
+ * Caso contrario, liberar slave y devolver el buffer
+*/
 void IRAM_ATTR cs_post_cb(spi_transaction_t *t) {
     BaseType_t xHigherPriorityTaskWoken = pdFALSE;
     spi_trans_t *trans = (spi_trans_t*)t->user;
 
     if (trans) {
-        // Deselect all slaves (ensure this doesn't block or take too long)
         spi_deselect_all_slaves();
 
-        // Send completion notification to task
+        // Notificar que se complio la transmision
         if (trans->completion_cb) {
             completion_notification_t notification = {
                 .slave_index = trans->slave_index,
@@ -126,40 +124,32 @@ void IRAM_ATTR cs_post_cb(spi_transaction_t *t) {
                 .rx_buffer   = trans->spi_trans.rx_buffer
             };
 
-            // Send notification to queue (ISR-safe)
-            if (xQueueSendFromISR(completion_queue, &notification, &xHigherPriorityTaskWoken) != pdTRUE) {
-                // Handle queue full scenario (e.g., try again later)
-            }
+            
+            xQueueSendFromISR(completion_queue, &notification, &xHigherPriorityTaskWoken)
         }
 
-        // Reuse received payload buffer
+        // Obtener el buffer
         ring_link_payload_t *payload = (ring_link_payload_t *) trans->spi_trans.rx_buffer;
 
+        // Si fuera nulo, no devolver a la cola
         if (payload != NULL) {
-            // Try to send received data to RX queue, handle full queue gracefully
             if (xQueueSendFromISR(spi_rx_queue, &payload, &xHigherPriorityTaskWoken) != pdTRUE) {
-                // If RX queue is full, push to free buffer queue for future use
                 xQueueSendFromISR(free_buf_queue, &payload, &xHigherPriorityTaskWoken);
             }
         }
         
-        // Clean up and mark the transaction as free for reuse
+        // Liberar transaccion
         trans->in_use = false;
-
-        // Return the transaction to the free transaction queue (make sure it's safe in ISR)
-        if (xQueueSendFromISR(free_trans_queue, &trans, &xHigherPriorityTaskWoken) != pdTRUE) {
-            // Handle queue full case if needed
-        }
+        xQueueSendFromISR(free_trans_queue, &trans, &xHigherPriorityTaskWoken)
     }
 
-    // Check if a task switch is needed (priority context switch)
     if (xHigherPriorityTaskWoken) {
-        portYIELD_FROM_ISR();  // Trigger a context switch if needed
+        portYIELD_FROM_ISR();
     }
 }
 
 /*
- * Create an SPI device handle with matching parameters
+ * Crear el dispositivo SPI seleccionado
  */
 int create_spi_device(int slave_index) {
     
@@ -167,11 +157,12 @@ int create_spi_device(int slave_index) {
         ESP_LOGE(TAG, "Invalid slave index %d", slave_index);
         return -1;
     }
-    // Which device to use based on slave index
+    // Seleccionar que slave real se va a usar
     int device_index = slave_index % SPI_MAX_DEVICES;
 
     ESP_LOGD(TAG, "Creating SPI device for slave %d (device index %d)", slave_index, device_index);
-    // If it hasn't been created yet, create a new one
+    
+    // Si todavia no fue initializado, crearlo
     if (!spi_devices[device_index].in_use) {
         spi_device_interface_config_t devcfg = {
                 .command_bits       = SPI_CMD_BITS,
@@ -202,7 +193,9 @@ int create_spi_device(int slave_index) {
     return device_index;
 }
 
-// Task to handle completion callbacks
+/*
+ * Si se completo transaccion, notificar(para debuggear)
+*/
 void spi_completion_task(void *pvParameters) {
     completion_notification_t notification;
     
@@ -222,7 +215,9 @@ void completion_cb(int slave_id, esp_err_t result, ring_link_payload_t *rx_buffe
     }
 }
 
-// Generic transaction function
+/*
+ * Funcion de transaccion, central para la comunicacion con los slaves
+*/
 esp_err_t spi_transaction(int slave_index, ring_link_payload_t *tx_buffer, size_t len,
                                spi_completion_cb_t completion_cb, void *user_data) {
     
@@ -237,7 +232,7 @@ esp_err_t spi_transaction(int slave_index, ring_link_payload_t *tx_buffer, size_
         return ESP_ERR_INVALID_ARG;
     }
     
-
+    // Verificar limites
     if (sizeof(ring_link_payload_t) < len) {
         ESP_LOGE(TAG, "Payload size too large: %d(Expected: %d)", len, sizeof(ring_link_payload_t));
 
@@ -246,7 +241,7 @@ esp_err_t spi_transaction(int slave_index, ring_link_payload_t *tx_buffer, size_
         return ESP_ERR_NO_MEM;
     }
 
-    // Get free transaction from pool
+    // Obtener un buffer de transaccion
     spi_trans_t *trans;
     if (xQueueReceive(free_trans_queue, &trans, pdMS_TO_TICKS(100)) != pdTRUE) {
         ESP_LOGE(TAG, "No free transactions available");
@@ -255,10 +250,10 @@ esp_err_t spi_transaction(int slave_index, ring_link_payload_t *tx_buffer, size_
         xSemaphoreGive(spi_trans_semaphore);
         return ESP_ERR_NO_MEM;
     }
-    // Prepare RX payload
+
+    // Preparar el buffer RX, obtenerlo de la cola con buffers DMA
     ring_link_payload_t* rx_buffer = NULL;
 
-    // Wait for a free buffer if we need to recieve
     if (tx_buffer == NULL && xQueueReceive(free_buf_queue, &rx_buffer, pdMS_TO_TICKS(100)) != pdTRUE) {
         ESP_LOGW(TAG, "No free DMA buffer, dropping packet");
 
@@ -268,41 +263,40 @@ esp_err_t spi_transaction(int slave_index, ring_link_payload_t *tx_buffer, size_
         return ESP_ERR_NO_MEM;
     }
 
+    // Configurar transaccion
     trans->length = SPI_BUFFER_SIZE;
     trans->tx_data = tx_buffer;
     trans->rx_data = rx_buffer;
 
-    // Configure async transaction
     trans->slave_index   = slave_index;
     trans->completion_cb = completion_cb;
     trans->user_data     = user_data;
     trans->in_use        = true;
 
-    // Configure SPI transaction
     memset(&trans->spi_trans, 0, sizeof(spi_transaction_t));
     trans->spi_trans.length    = trans->length * 8;
     trans->spi_trans.user      = trans;
     trans->spi_trans.tx_buffer = tx_buffer;
     trans->spi_trans.rx_buffer = rx_buffer;
         
-    // Increment pending transaction counter
+    // Incrementar contador de transacciones
     if (xSemaphoreTake(spi_mutex, pdMS_TO_TICKS(100))) {
         slaves[slave_index].pending_transactions++;
         xSemaphoreGive(spi_mutex);
     }
     
-    // Get the appropriate device handle
+    // Obtener el slave real a partir del slave virtual
     int device_index = slaves[slave_index].device_index;
 
     spi_device_handle_t device_handle = spi_devices[device_index].handle;
     
-    // Queue the transaction
+    // Transmitir, bloquea hasta que se complete
     esp_err_t ret = spi_device_transmit(device_handle, &trans->spi_trans);
 
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed SPI transaction for slave %d", slave_index);
         
-        // Cleanup on failure
+        // Limpiar todo en caso de falla
         if (xSemaphoreTake(spi_mutex, pdMS_TO_TICKS(100))) {
             slaves[slave_index].pending_transactions--;
             xSemaphoreGive(spi_mutex);
@@ -318,7 +312,7 @@ esp_err_t spi_transaction(int slave_index, ring_link_payload_t *tx_buffer, size_
         return ret;
     }
 
-    // Decrement pending transaction counter
+    // Decrementar el contador de transacciones pendientes
     if (xSemaphoreTake(spi_mutex, portMAX_DELAY)) {
         slaves[trans->slave_index].pending_transactions--;
         xSemaphoreGive(spi_mutex);
@@ -330,6 +324,10 @@ esp_err_t spi_transaction(int slave_index, ring_link_payload_t *tx_buffer, size_
     return ESP_OK;
 }
 
+/*
+ * Espera a que haya algo para transmitir
+ * Teniendo un task separado se evita bloquear el task principal
+*/
 static void spi_tx_task(void *pvParameters) {
     ring_link_payload_t *tx_payload;
     ring_link_payload_t *rx_payload;
@@ -351,13 +349,13 @@ static void spi_tx_task(void *pvParameters) {
         // Si hay algo para transmitir, agregarlo
         if (xQueueReceive(spi_tx_queue, &tx_payload, portMAX_DELAY)) {
 
-            // Get the payload destination
+            // Obtener el destino
             uint32_t dst_id = tx_payload->dst_id;
 
+            // Si es para todos, mandar a todos los slave
             if (dst_id == CONFIG_ID_ALL || dst_id == CONFIG_ID_ANY) {
                 esp_err_t ret;
 
-                // Go through all the slaves and transmit the payload
                 for (int i = 0; i < SPI_NO_SLAVES; i++) {
 
                     if (!slaves[i].initialized) continue; 
@@ -368,7 +366,7 @@ static void spi_tx_task(void *pvParameters) {
                     }
                 }
 
-            } else if (dst_id < CONFIG_ID_CENTER) {
+            } else if (dst_id < CONFIG_ID_CENTER) { // Si es para uno en particular, transmitir particularmente
                 ret = spi_transaction(dst_id, tx_payload, tx_payload->len, completion_cb, NULL);
                 if (ret != ESP_OK) {
                     ESP_LOGE(TAG, "Failed to transmit payload to all");
@@ -382,39 +380,40 @@ static void spi_tx_task(void *pvParameters) {
     }
 }
 
-// ISR(Interrupt Service Routine) handler
+/*
+ * Manejador de interrupciones provenientes de los slave
+*/
 static void IRAM_ATTR gpio_isr_handler(void* arg) {
     int slave_id = (int) arg;
 
     BaseType_t xHigherPriorityTaskWoken = pdFALSE;
 
+    // Mandar solicitud a cola para ser procesada
     xQueueSendFromISR(gpio_evt_queue, &slave_id, NULL);
 
-    // Yield if a higher-priority task was woken
     if (xHigherPriorityTaskWoken) {
         portYIELD_FROM_ISR();
-        // or on some FreeRTOS versions: portYIELD_FROM_ISR(xHigherPriorityTaskWoken);
     }
 }
 
-// Task to handle interrupts
+/*
+ * Procesar solicitudes de interrupcion de los slave
+*/
 static void gpio_int_task(void* arg) {
     uint32_t slave_id;
 
     while(1) {
 
-        // Block process until the queue recieves something
+        // Esperar a una solicitud(bloqueante)
         xQueueReceive(gpio_evt_queue, &slave_id, portMAX_DELAY);
 
-        // Bounds check
         if (slave_id < 0 || slave_id >= SPI_NO_SLAVES) {
             ESP_LOGW(TAG, "Invalid slave ID: %d", slave_id);
             continue;
         }
 
-        // Proccess de current interrupt
         if (slaves[slave_id].initialized) {
-            // Blocking transmission
+            
             esp_err_t ret = spi_transaction(
                 slave_id,
                 NULL,
@@ -425,7 +424,6 @@ static void gpio_int_task(void* arg) {
         } else {
             ESP_LOGE(TAG, "Not initialized");
         }
-        // TODO: Avoid requests pileup
     }
 }
 
@@ -441,7 +439,7 @@ esp_err_t spi_add_slave(int slave_index) {
         return ESP_ERR_INVALID_STATE;
     }
     
-    // Configure CS pin
+    // Configurar el pin CS manualmente
     gpio_config_t io_conf = {
         .pin_bit_mask   = (1ULL << cs_pins[slave_index]),
         .mode           = GPIO_MODE_OUTPUT,
@@ -449,17 +447,18 @@ esp_err_t spi_add_slave(int slave_index) {
         .pull_down_en   = GPIO_PULLDOWN_DISABLE,
         .intr_type      = GPIO_INTR_DISABLE,
     };
+    
     gpio_config(&io_conf);
-    gpio_set_level(cs_pins[slave_index], 1);  // CS idle high
+    gpio_set_level(cs_pins[slave_index], 1);
 
-    // Find or create appropriate SPI device handle
+    // Asignarle un slave real al slave virtual
     int device_index = create_spi_device(slave_index);
     if (device_index < 0) {
         ESP_LOGE(TAG, "Cannot assign SPI device to slave %d", slave_index);
         return ESP_ERR_NO_MEM;
     }
     
-    // Configure slave
+    // Configurar slave
     slaves[slave_index].cs_pin                  = cs_pins[slave_index];
     slaves[slave_index].intr_pin                = intr_pins[slave_index];
     slaves[slave_index].device_index            = device_index;
@@ -472,69 +471,70 @@ esp_err_t spi_add_slave(int slave_index) {
     return ESP_OK;
 }
 
-// Initialize transaction pool and queues
+/*
+ * Inicializar colas y el sistema de transmisiones
+*/
 esp_err_t init_transaction_system() {
-    // Initialize transaction pool
+    
     for (int i = 0; i < TRANSACTION_POOL_SIZE; i++) {
         transaction_pool[i].in_use = false;
     }
     
-    // Create free transaction queue
+    // Crear la cola de buffers DMA
     free_trans_queue = xQueueCreate(TRANSACTION_POOL_SIZE, sizeof(spi_trans_t*));
     if (!free_trans_queue) {
         ESP_LOGE(TAG, "Failed to create free transaction queue");
         return ESP_ERR_NO_MEM;
     }
     
-    // Fill the queue with available transactions
+    // Llenar con buffers DMA del pool
     for (int i = 0; i < TRANSACTION_POOL_SIZE; i++) {
         spi_trans_t *trans = &transaction_pool[i];
         xQueueSend(free_trans_queue, &trans, 0);
     }
     
-    // Create completion queue
     completion_queue = xQueueCreate(TRANSACTION_POOL_SIZE, sizeof(completion_notification_t));
     if (!completion_queue) {
         ESP_LOGE(TAG, "Failed to create completion queue");
         return ESP_ERR_NO_MEM;
     }
 
-    // Transactions semaphore
+    // Semaforo de transacciones
     spi_trans_semaphore = xSemaphoreCreateMutex();
     if (!spi_trans_semaphore) {
         ESP_LOGE(TAG, "Failed to create SPI transaction mutex");
         return ESP_ERR_NO_MEM;
     }
 
-    // Create mutex
+    // Mutex del contador de transacciones pendientes
     spi_mutex = xSemaphoreCreateMutex();
     if (!spi_mutex) {
         ESP_LOGE(TAG, "Failed to create SPI mutex");
         return ESP_ERR_NO_MEM;
     }
     
-    // Create completion task
     xTaskCreate(spi_completion_task, "spi_completion", 4096, NULL, 5, &spi_task_handle);
     
     ESP_LOGI(TAG, "Transaction system initialized");
     return ESP_OK;
 }
 
-// Initialize SPI bus
+/*
+ * Initializar el bus SPI
+*/
 static esp_err_t spi_init_bus() {
     esp_err_t ret;
     
-    // Initialize arrays
     memset(slaves, 0, sizeof(slaves));
     memset(spi_devices, 0, sizeof(spi_devices));
   
-    // Initialize transaction system first
+    // Primero el sistema de transacciones
     ret = init_transaction_system();
     if (ret != ESP_OK) {
         return ret;
     }
 
-    // Configure SPI bus
+    // Configurara el bus SPI
     spi_bus_config_t buscfg = {
         .miso_io_num        = SPI_GPIO_MISO,
         .mosi_io_num        = SPI_GPIO_MOSI,
@@ -543,7 +543,6 @@ static esp_err_t spi_init_bus() {
         .quadhd_io_num      = -1,
     };
     
-    // Initialize the SPI bus
     ret = spi_bus_initialize(SPI_HOST_USED, &buscfg, SPI_DMA_CH_AUTO);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed to initialize SPI bus");
@@ -554,10 +553,12 @@ static esp_err_t spi_init_bus() {
     return ESP_OK;
 }
 
-// Initialize INT handling
+/*
+ * Initializar manejador de interrupciones
+*/
 static esp_err_t intr_init() {
 
-    // Configure GPIO INTR lines
+    // Configurar los pines de interrupcion
     gpio_config_t io_conf = {
         .intr_type = GPIO_INTR_NEGEDGE,
         .mode = GPIO_MODE_INPUT,
@@ -571,13 +572,12 @@ static esp_err_t intr_init() {
 
     gpio_config(&io_conf);
 
-    // Create queue
+    // Cola de interrupciones/solicitudes
     gpio_evt_queue = xQueueCreate(10, sizeof(uint32_t));
 
-    // Install ISR service and hook ISR handler
     ESP_ERROR_CHECK(gpio_install_isr_service(ESP_INTR_FLAG_DEFAULT));
 
-    // Setup interrupt pins
+    // Configurar pines de interrupcion
     gpio_isr_handler_add(intr_pins[CONFIG_ORIENTATION_NORTH], gpio_isr_handler, 
         (void *)CONFIG_ORIENTATION_NORTH);
 
@@ -595,20 +595,20 @@ static esp_err_t intr_init() {
 
 esp_err_t spi_init(QueueHandle_t **rx_queue) {
 
-    // Setup interrupts
-    ESP_ERROR_CHECK(intr_init());
 
-    // Initialize SPI bus and transaction system
+    // Initializar bus SPI y sistema de transacciones
     ESP_ERROR_CHECK(spi_init_bus());
 
-    // Add multiple SPI slaves (more than 3!)
-    // Slaves with same clock speed and mode will share SPI device handles
+    // Initializar interrupciones
+    ESP_ERROR_CHECK(intr_init());
+
+    // Agregar los slave virtuales
     ESP_ERROR_CHECK(spi_add_slave(CONFIG_ORIENTATION_NORTH));
     ESP_ERROR_CHECK(spi_add_slave(CONFIG_ORIENTATION_SOUTH));
     ESP_ERROR_CHECK(spi_add_slave(CONFIG_ORIENTATION_EAST));
     ESP_ERROR_CHECK(spi_add_slave(CONFIG_ORIENTATION_WEST));
 
-    // Show device assignments
+    // Mostrar asignaciones
     ESP_LOGD(TAG, "Device assignments:");
     for (int i = 0; i < SPI_NO_SLAVES; i++) {
         if (slaves[i].initialized) {
@@ -617,7 +617,7 @@ esp_err_t spi_init(QueueHandle_t **rx_queue) {
         }
     }
 
-    // Init queues pointers
+    // Initializar las colas
     free_buf_queue = xQueueCreate(NUM_BUFFERS, sizeof(ring_link_payload_t *));
     spi_rx_queue = xQueueCreate(NUM_BUFFERS, sizeof(ring_link_payload_t *));
     spi_tx_queue = xQueueCreate(NUM_BUFFERS, sizeof(ring_link_payload_t *));
@@ -628,20 +628,24 @@ esp_err_t spi_init(QueueHandle_t **rx_queue) {
     }
     *rx_queue = &spi_rx_queue;
 
-    // Init buffer pool
+    // Llenar cola con buffers DMA
     for (int i = 0; i < NUM_BUFFERS; i++) {
         ring_link_payload_t *ptr = &buffer_pool[i];
         xQueueSend(free_buf_queue, &ptr, 0);
     }
 
-    // Create a task to handle GPIO events
+    // Crear task para manejar solicitudes de transmisiones
     xTaskCreate(gpio_int_task, "gpio_int_task", 8192, NULL, 10, NULL);
-    // Initialize polling task
+
+    // Crear task para manejar las transmisiones
     xTaskCreatePinnedToCore(spi_tx_task, "spi_tx_task", 4096, NULL, 10, NULL, 1);
 
     return ESP_OK;
 }
 
+/*
+ * Solicita transmision y regresa
+*/
 esp_err_t spi_transmit(void *p, size_t len) {
     ring_link_payload_t* tx_payload = (ring_link_payload_t*)p;
     ring_link_payload_t* rx_payload;
@@ -660,6 +664,9 @@ esp_err_t spi_transmit(void *p, size_t len) {
     return ESP_OK;
 }
 
+/*
+ * Funcion para liberar el buffer una vez procesado desde ring_link
+*/
 esp_err_t spi_free_rx_buffer(void *p) {
     ring_link_payload_t *buf = (ring_link_payload_t*)p;
     xQueueSend(free_buf_queue, &buf, 0);
