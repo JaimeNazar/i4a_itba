@@ -45,27 +45,16 @@ static uint8_t read_config_bits(void)
          gpio_get_level(CONFIG_PIN_2));
     reset_config_pins();
 
-    return 3;
+    return 0;
 }
 
 // Set device config based on config_bits values
 void config_setup(void)
 {
-    uint8_t config_bits = read_config_bits();
-    ESP_LOGI(TAG, "config_bits: %d (binario: %d%d%d)", 
-         config_bits,
-         (config_bits >> 2) & 1,
-         (config_bits >> 1) & 1,
-         config_bits & 1);
-    s_config.id = (config_id_t) config_bits;
+    s_config.id = 3;
+    s_config.mode = CONFIG_MODE_PEER_LINK;
+    s_config.orientation = (config_orientation_t) 3;
 
-    if ((config_bits >> 2) == 0) {
-        s_config.mode = CONFIG_MODE_PEER_LINK;
-        s_config.orientation = (config_orientation_t) config_bits;
-    } else {
-        s_config.mode = (config_mode_t) config_bits;
-        s_config.orientation = CONFIG_ORIENTATION_NONE;
-    }
     s_config.rx_ip_addr = ESP_IP4TOADDR(192, 168, 0, (int)(s_config.orientation) + 1);
     s_config.tx_ip_addr = ESP_IP4TOADDR(192, 168, 0, (int)(s_config.orientation) + 10);
 }

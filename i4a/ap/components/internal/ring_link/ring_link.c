@@ -46,17 +46,17 @@ static esp_err_t process_payload(ring_link_payload_t *p)
     }
     else
     {
-        ESP_LOGE(TAG, "Unknown payload type: '0x%02x'", p->buffer_type);
-        ESP_LOGD(TAG, "Expected types: INTERNAL=0x%02x, ESP_NETIF=0x%02x",
-                 RING_LINK_PAYLOAD_TYPE_INTERNAL,
-                 RING_LINK_PAYLOAD_TYPE_ESP_NETIF);
+        // ESP_LOGE(TAG, "Unknown payload type: '0x%02x'", p->buffer_type);
+        // ESP_LOGD(TAG, "Expected types: INTERNAL=0x%02x, ESP_NETIF=0x%02x",
+        //          RING_LINK_PAYLOAD_TYPE_INTERNAL,
+        //          RING_LINK_PAYLOAD_TYPE_ESP_NETIF);
         
-        ESP_LOGW(TAG, "Received payload:");
-        ESP_LOGW(TAG, "  id: %d", p->id);
-        ESP_LOGW(TAG, "  ttl: %d", p->ttl);
-        ESP_LOGW(TAG, "  src_id: %d", p->src_id);
-        ESP_LOGW(TAG, "  dst_id: %d", p->dst_id);
-        ESP_LOGW(TAG, "  len: %d", p->len);
+        // ESP_LOGW(TAG, "Received payload:");
+        // ESP_LOGW(TAG, "  id: %d", p->id);
+        // ESP_LOGW(TAG, "  ttl: %d", p->ttl);
+        // ESP_LOGW(TAG, "  src_id: %d", p->src_id);
+        // ESP_LOGW(TAG, "  dst_id: %d", p->dst_id);
+        // ESP_LOGW(TAG, "  len: %d", p->len);
         
         ring_link_lowlevel_free_rx_buffer(p);
         return ESP_FAIL;

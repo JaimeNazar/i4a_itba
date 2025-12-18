@@ -176,6 +176,7 @@ static void ring_link_tx_default_action_start(void *arg, esp_event_base_t base, 
 
     esp_netif_action_start(ring_link_tx_netif, base, event_id, data);
     ESP_ERROR_CHECK(esp_netif_set_default_netif(ring_link_tx_netif));
+    ESP_LOGI(TAG, "ring_link_tx_default_action_done");
 }
 
 esp_err_t ring_link_tx_netif_init(void)

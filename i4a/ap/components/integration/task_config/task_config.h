@@ -5,10 +5,9 @@
 #include "freertos/task.h"
 
 // Priority Levels
-
-#define LOW_PRIORITY  (tskIDLE_PRIORITY + 2)
-#define MID_PRIORITY  (tskIDLE_PRIORITY + 4)
-#define HIGH_PRIORITY (tskIDLE_PRIORITY + 10)
+#define LOW_PRIORITY  (tskIDLE_PRIORITY + 1)
+#define MID_PRIORITY  (tskIDLE_PRIORITY + 3)
+#define HIGH_PRIORITY (tskIDLE_PRIORITY + 5)
 
 // SPI polling task
 

@@ -1,6 +1,7 @@
 #include "spi.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
+#include "task_config.h"
 
 #include "ring_link_payload.h"
 
@@ -254,7 +255,7 @@ esp_err_t spi_transaction(int slave_index, ring_link_payload_t *tx_buffer, size_
     // Preparar el buffer RX, obtenerlo de la cola con buffers DMA
     ring_link_payload_t* rx_buffer = NULL;
 
-    if (tx_buffer == NULL && xQueueReceive(free_buf_queue, &rx_buffer, pdMS_TO_TICKS(100)) != pdTRUE) {
+    if (xQueueReceive(free_buf_queue, &rx_buffer, pdMS_TO_TICKS(100)) != pdTRUE) {
         ESP_LOGW(TAG, "No free DMA buffer, dropping packet");
 
         // Liberar bus
@@ -635,10 +636,10 @@ esp_err_t spi_init(QueueHandle_t **rx_queue) {
     }
 
     // Crear task para manejar solicitudes de transmisiones
-    xTaskCreate(gpio_int_task, "gpio_int_task", 4096, NULL, 10, NULL);
+    xTaskCreatePinnedToCore(gpio_int_task, "gpio_int_task", TASK_SPI_STACK, NULL, TASK_SPI_PRIORITY, NULL, TASK_SPI_CORE);
 
     // Crear task para manejar las transmisiones
-    xTaskCreate(spi_tx_task, "spi_tx_task", 4096, NULL, 10, NULL);
+    xTaskCreatePinnedToCore(spi_tx_task, "spi_tx_task", TASK_SPI_STACK, NULL, TASK_SPI_PRIORITY, NULL, TASK_SPI_CORE);
 
     return ESP_OK;
 }

@@ -23,9 +23,8 @@ typedef struct {
     uint32_t    timestamp;
 } spi_transaction_data_t;
 
-// Semaforos para evitar condiciones de carrera
+// Semaforo para evitar condiciones de carrera
 SemaphoreHandle_t spi_trans_semaphore;
-SemaphoreHandle_t spi_tx_wait_mutex;
 
 // Buffers DMA-safe para las transacciones
 DMA_ATTR static uint8_t dma_tx_buf[sizeof(ring_link_payload_t)];
@@ -41,7 +40,7 @@ static void spi_polling_task(void *pvParameters) {
     spi_slave_transaction_t t = { 0 };
 
     while (1) {
-
+            
         esp_err_t ret;
 
         // Resetear transaccion
@@ -51,7 +50,6 @@ static void spi_polling_task(void *pvParameters) {
         // Obtener el buffer para rx
         if (xQueueReceive(free_buf_queue, &rx_payload, 100 / portTICK_PERIOD_MS) != pdTRUE) {
             ESP_LOGW(TAG, "Queue is empty, retrying...");
-            xSemaphoreGive(spi_tx_wait_mutex);
             continue;
         }
             
@@ -144,9 +142,8 @@ esp_err_t spi_init(QueueHandle_t **rx_queue) {
 
     // Create semaphore and queue
     spi_trans_semaphore = xSemaphoreCreateMutex();
-    spi_tx_wait_mutex = xSemaphoreCreateMutex();
     
-    if (spi_trans_semaphore == NULL || spi_tx_wait_mutex == NULL) {
+    if (spi_trans_semaphore == NULL) {
         ESP_LOGE(TAG, "Failed to create semaphore");
         return ESP_FAIL;
     }

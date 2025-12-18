@@ -98,6 +98,8 @@ bool rm_broadcast_reset(void) {
 
     if(result) {
         ESP_LOGI(TAG, "Reset broadcast successfully sent to all devices");
+    } else {
+        ESP_LOGI(TAG, "Reset broadcast failed to be sent to all devices");
     }
 
     return result;
