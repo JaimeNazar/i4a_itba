@@ -99,7 +99,7 @@ void app_main(void) {
         }
     }
 
-    if(orientation == NODE_DEVICE_ORIENTATION_NORTH && is_root) {
+    if(orientation == NODE_DEVICE_ORIENTATION_EAST && is_root) {
             ESP_LOGI(DEBUG_TAG, "Setting device as NON-CENTER ROOT_FORWARDER");
         node_set_as_ap(l_subnet, l_mask);
     }

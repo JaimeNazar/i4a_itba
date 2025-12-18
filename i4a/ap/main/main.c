@@ -80,7 +80,7 @@ void app_main(void) {
     ESP_LOGI(TAG, "Setup done");
 
     uint8_t orientation = node_get_device_orientation();
-    uint8_t is_root = 0;
+    uint8_t is_root = 1;
 
     siblings_t *sb = node_get_siblings_instance();
     rs_init(&rs, sb);
