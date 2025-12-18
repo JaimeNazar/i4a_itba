@@ -125,7 +125,7 @@ void IRAM_ATTR cs_post_cb(spi_transaction_t *t) {
             };
 
             
-            xQueueSendFromISR(completion_queue, &notification, &xHigherPriorityTaskWoken)
+            xQueueSendFromISR(completion_queue, &notification, &xHigherPriorityTaskWoken);
         }
 
         // Obtener el buffer
@@ -140,7 +140,7 @@ void IRAM_ATTR cs_post_cb(spi_transaction_t *t) {
         
         // Liberar transaccion
         trans->in_use = false;
-        xQueueSendFromISR(free_trans_queue, &trans, &xHigherPriorityTaskWoken)
+        xQueueSendFromISR(free_trans_queue, &trans, &xHigherPriorityTaskWoken);
     }
 
     if (xHigherPriorityTaskWoken) {
