@@ -73,7 +73,11 @@ struct netif *custom_ip4_route_src_hook(const ip4_addr_t *src, const ip4_addr_t 
 }
 
 void app_main(void) {
+    ESP_LOGE(TAG, "Starting setup...");
+    
     node_setup();
+
+    ESP_LOGI(TAG, "Setup done");
 
     uint8_t orientation = node_get_device_orientation();
     uint8_t is_root = 0;

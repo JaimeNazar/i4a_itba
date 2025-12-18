@@ -13,12 +13,12 @@ static esp_err_t process_payload(ring_link_payload_t *p)
 {
     QueueHandle_t *specific_queue;
 
-    uint32_t expected = ring_link_compute_crc32(p);
-    if (expected != p->crc32) {
-        ESP_LOGE(TAG, "CRC32 mismatch, dropping.");
-        ring_link_lowlevel_free_rx_buffer(p);
-        return ESP_FAIL;
-    }
+    //uint32_t expected = ring_link_compute_crc32(p);
+    //if (expected != p->crc32) {
+    //    ESP_LOGE(TAG, "CRC32 mismatch, dropping.");
+    //    ring_link_lowlevel_free_rx_buffer(p);
+    //    return ESP_FAIL;
+    //}
 
     ESP_LOGD(TAG, "Received payload:");
     ESP_LOGD(TAG, "  buffer_type: 0x%02x", p->buffer_type);
@@ -86,16 +86,7 @@ static void ring_link_process_task(void *pvParameters)
 
 esp_err_t ring_link_init(void)
 {
-    #ifdef CONFIG_RING_LINK_LOWLEVEL_IMPL_SPI
-    printf("CONFIG_RING_LINK_LOWLEVEL_IMPL_SPI\n");
-    #endif
-
-    #ifdef CONFIG_RING_LINK_LOWLEVEL_IMPL_UART
-    printf("CONFIG_RING_LINK_LOWLEVEL_IMPL_UART\n");
-    #endif
-
-
-    //ESP_ERROR_CHECK(ring_link_lowlevel_init(&lowlevel_queue));
+    ESP_ERROR_CHECK(ring_link_lowlevel_init(&lowlevel_queue));
     ESP_ERROR_CHECK(ring_link_internal_init(&internal_queue));
     ESP_ERROR_CHECK(ring_link_netif_init(&esp_netif_queue));
 
@@ -112,7 +103,6 @@ esp_err_t ring_link_init(void)
         ESP_LOGE(TAG, "Failed to create process task");
         return ESP_FAIL;
     }
-    
     return ESP_OK;
 }
 

@@ -595,7 +595,7 @@ static esp_err_t intr_init() {
 
 esp_err_t spi_init(QueueHandle_t **rx_queue) {
 
-
+    ESP_LOGI(TAG, "Starting SPI interface");
     // Initializar bus SPI y sistema de transacciones
     ESP_ERROR_CHECK(spi_init_bus());
 
@@ -635,10 +635,10 @@ esp_err_t spi_init(QueueHandle_t **rx_queue) {
     }
 
     // Crear task para manejar solicitudes de transmisiones
-    xTaskCreate(gpio_int_task, "gpio_int_task", 8192, NULL, 10, NULL);
+    xTaskCreate(gpio_int_task, "gpio_int_task", 4096, NULL, 10, NULL);
 
     // Crear task para manejar las transmisiones
-    xTaskCreatePinnedToCore(spi_tx_task, "spi_tx_task", 4096, NULL, 10, NULL, 1);
+    xTaskCreate(spi_tx_task, "spi_tx_task", 4096, NULL, 10, NULL);
 
     return ESP_OK;
 }
