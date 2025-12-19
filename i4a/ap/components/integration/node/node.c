@@ -16,10 +16,10 @@
 #define NODE_NAME_PREFIX "I4A"
 #define NODE_LINK_PASSWORD "zWfAc2wXq5"
 
-#define NAT_NETWORK_NAME "Internet4All_Root"
+#define NAT_NETWORK_NAME "Internet4All"
 #define NAT_NETWORK_PASSWORD "I4A123456"
 
-#define HOUSE_NETWORK_NAME "ComNetAR_NOT_ROOT"
+#define HOUSE_NETWORK_NAME "ComNetAR_ROOT"
 #define HOUSE_NETWORK_PASSWORD ""
 
 #define CALIBRATION_DELAY_SECONDS 2
@@ -87,16 +87,13 @@ void node_setup(void){
   ESP_ERROR_CHECK(ring_link_init());
 
   if(node_ptr->node_device_orientation == NODE_DEVICE_ORIENTATION_CENTER) {
-    ESP_LOGI(TAG, "Broadcasting to devices");
     while (!rm_broadcast_reset()) {
-      ESP_LOGI(TAG, "Reset");
       vTaskDelay(pdMS_TO_TICKS(100));
     }
 
     vTaskDelay(pdMS_TO_TICKS(10000)); // Wait 10 seconds so all the devices come back up in case this was an actual node reset
 
     while (!rm_broadcast_startup_info(config_mode_is(CONFIG_MODE_ROOT))) {
-      ESP_LOGI(TAG, "Startup info");
       vTaskDelay(pdMS_TO_TICKS(100));
     }
 

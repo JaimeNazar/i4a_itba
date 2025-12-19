@@ -18,6 +18,8 @@ static esp_err_t process_payload(ring_link_payload_t *p)
     //    ESP_LOGE(TAG, "CRC32 mismatch, dropping.");
     //    ring_link_lowlevel_free_rx_buffer(p);
     //    return ESP_FAIL;
+    //} else {
+    //    ESP_LOGI(TAG, "CRC32 match, valid payload.");
     //}
 
     ESP_LOGD(TAG, "Received payload:");

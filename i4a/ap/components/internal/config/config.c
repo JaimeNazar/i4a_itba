@@ -50,8 +50,8 @@ static uint8_t read_config_bits(void)
 
 // Set device config based on config_bits values
 void config_setup(void) {
-    s_config.id = 2;
-    s_config.mode = CONFIG_MODE_ACCESS_POINT;
+    s_config.id = 4;
+    s_config.mode = CONFIG_MODE_ROOT;
     s_config.orientation = (config_orientation_t) 4;
 
     s_config.rx_ip_addr = ESP_IP4TOADDR(192, 168, 0, (int)(s_config.orientation) + 1);
