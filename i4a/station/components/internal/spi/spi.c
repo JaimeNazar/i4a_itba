@@ -106,7 +106,7 @@ static void spi_tx_wait_task(void *pvParameters) {
         }
 
         // Verificar su estado
-        esp_err_t ret = spi_slave_get_trans_result(SPI_HOST_USED, &t, portMAX_DELAY);
+        esp_err_t ret = spi_slave_get_trans_result(SPI_HOST_USED, &t, 500 / portTICK_PERIOD_MS);
 
         if (ret != ESP_OK) {
             ESP_LOGE(TAG, "Failed to transmit, dropping transaction");
